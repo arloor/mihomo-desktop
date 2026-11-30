@@ -3,8 +3,8 @@ use crate::config::{
 };
 use crate::geo::{self, GeoRegion, NodeGeoInfo};
 use crate::mihomo::{
-    ConnectionsResponse, DnsQueryResponse, MihomoClient, MihomoConfig, ProxyItem, ProxyProvider,
-    RuleItem, RuleProvider, VersionInfo,
+    ConnectionsResponse, DnsQueryResponse, LogEntry, MihomoClient, MihomoConfig, ProxyItem,
+    ProxyProvider, RuleItem, RuleProvider, VersionInfo,
 };
 use crate::runtime::{LiveTelemetry, spawn_telemetry_workers, tokio_rt};
 use crate::system::{
@@ -18,7 +18,7 @@ use crate::ui::{AppPage, ConnSort, ProvidersTab, ProxySort, ToolsTab, pill_badge
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::input::InputState;
+use gpui_kit::component::input::{EditorState, InputState};
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{
@@ -28,8 +28,10 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use serde_json::json;
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::Path;
+use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, SystemTime};
@@ -79,6 +81,14 @@ pub enum UiEvent {
 /// (e.g. system proxy / proxy mode) replace the previous toast cleanly.
 struct StatusNoticeId;
 
+#[derive(Default)]
+pub struct LogViewCache {
+    pub revision: u64,
+    pub filter_kw: String,
+    pub items: Rc<Vec<LogEntry>>,
+    pub total_buffered: usize,
+}
+
 pub struct MihomoApp {
     pub page: AppPage,
     pub settings: AppSettings,
@@ -114,7 +124,11 @@ pub struct MihomoApp {
     pub tools_tab: ToolsTab,
     pub dns_record_type: String,
     pub dns_result: Option<DnsQueryResponse>,
-    pub preview_yaml: Option<(String, String)>,
+    pub preview_yaml: Option<(String, usize)>,
+    pub preview_yaml_soft_wrap: bool,
+    pub preview_yaml_editor: Entity<EditorState>,
+    pub log_list_state: ListState,
+    pub log_view_cache: RefCell<LogViewCache>,
 
     // Cores & GitHub releases
     pub github_releases: Vec<GitHubRelease>,
@@ -322,6 +336,15 @@ impl MihomoApp {
                 .placeholder("http://www.gstatic.com/generate_204")
                 .default_value(settings.delay_test_url.clone())
         });
+        let preview_yaml_editor = cx.new(|cx| {
+            EditorState::new(window, cx)
+                .language("yaml")
+                .line_number(true)
+                .searchable(true)
+                .soft_wrap(false)
+                .active_line_only_when_focused(true)
+        });
+        let log_list_state = ListState::new(0, ListAlignment::Top, px(240.));
 
         let focus_handle = cx.focus_handle();
         window.focus(&focus_handle, cx);
@@ -356,6 +379,10 @@ impl MihomoApp {
             dns_record_type: "A".to_string(),
             dns_result: None,
             preview_yaml: None,
+            preview_yaml_soft_wrap: false,
+            preview_yaml_editor,
+            log_list_state,
+            log_view_cache: RefCell::new(LogViewCache::default()),
             github_releases: Vec::new(),
             local_cores,
             expanded_release_tag: None,
@@ -1426,10 +1453,40 @@ impl MihomoApp {
         });
     }
 
-    pub fn preview_merged_profile(&mut self, id: &str) {
+    pub fn open_yaml_preview(
+        &mut self,
+        title: String,
+        yaml: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let line_count = yaml.lines().count();
+        self.preview_yaml_editor.update(cx, |state, cx| {
+            state.set_value(yaml, window, cx);
+        });
+        let focus = self.preview_yaml_editor.read(cx).focus_handle(cx);
+        window.focus(&focus, cx);
+        self.preview_yaml = Some((title, line_count));
+    }
+
+    pub fn close_yaml_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.preview_yaml = None;
+        self.preview_yaml_editor.update(cx, |state, cx| {
+            state.set_value("", window, cx);
+        });
+        window.focus(&self.focus_handle, cx);
+    }
+
+    pub fn preview_merged_profile(
+        &mut self,
+        id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(profile) = self.profiles.profiles.iter().find(|p| p.id == id) else {
             return;
         };
+        let profile_name = profile.name.clone();
         match std::fs::read_to_string(&profile.file_path).and_then(|raw| {
             config::merge_runtime_config(
                 &raw,
@@ -1442,13 +1499,12 @@ impl MihomoApp {
             .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e.to_string()))
         }) {
             Ok(merged) => {
-                // Keep preview concise (first 250 lines) so rendering is instant
-                let lines: Vec<&str> = merged.lines().take(250).collect();
-                let mut text = lines.join("\n");
-                if merged.lines().count() > 250 {
-                    text.push_str("\n\n... (仅展示前 250 行)");
-                }
-                self.preview_yaml = Some((format!("合并后运行时配置预览: {}", profile.name), text));
+                self.open_yaml_preview(
+                    format!("合并后运行时配置预览: {}", profile_name),
+                    merged,
+                    window,
+                    cx,
+                );
             }
             Err(e) => self.set_notice(true, format!("生成配置预览失败: {e}")),
         }

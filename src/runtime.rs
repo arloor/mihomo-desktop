@@ -25,6 +25,8 @@ pub struct LiveTelemetry {
     pub traffic_history: VecDeque<TrafficPoint>,
     pub memory: MemoryInfo,
     pub logs: VecDeque<LogEntry>,
+    pub next_log_seq: u64,
+    pub logs_revision: u64,
     pub logs_paused: bool,
     pub log_level: String,
     pub controller_addr: String,
@@ -50,14 +52,22 @@ impl LiveTelemetry {
         self.traffic_history.push_back(point);
     }
 
-    pub fn push_log(&mut self, entry: LogEntry) {
+    pub fn push_log(&mut self, mut entry: LogEntry) {
         if self.logs_paused {
             return;
         }
+        self.next_log_seq = self.next_log_seq.wrapping_add(1);
+        entry.seq = self.next_log_seq;
         if self.logs.len() >= MAX_LOGS {
             self.logs.pop_front();
         }
         self.logs.push_back(entry);
+        self.logs_revision = self.logs_revision.wrapping_add(1);
+    }
+
+    pub fn clear_logs(&mut self) {
+        self.logs.clear();
+        self.logs_revision = self.logs_revision.wrapping_add(1);
     }
 
     pub fn reconfigure(&mut self, addr: String, secret: String, log_level: String) {

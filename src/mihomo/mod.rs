@@ -671,6 +671,8 @@ pub struct MemoryInfo {
 
 #[derive(Debug, Clone, Deserialize, Default)]
 pub struct LogEntry {
+    #[serde(skip)]
+    pub seq: u64,
     #[serde(rename = "type", default)]
     pub level: String,
     #[serde(default)]

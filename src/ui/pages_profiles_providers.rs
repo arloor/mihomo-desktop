@@ -5,7 +5,7 @@ use crate::ui::{ProvidersTab, card, delay_color, delay_text, pill_badge, section
 use gpui_kit::assets::IconName;
 use gpui_kit::base::SelectableText;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::input::Input;
+use gpui_kit::component::input::{Editor, Input};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, StyledExt as _};
@@ -17,8 +17,103 @@ impl MihomoApp {
         &self,
         _window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> impl IntoElement {
+    ) -> AnyElement {
         let theme = cx.theme();
+
+        // Full-height YAML preview mode: eliminates nested dual scrollbars and gives maximum reading space.
+        if let Some((title, line_count)) = self.preview_yaml.clone() {
+            return div()
+                .v_flex()
+                .size_full()
+                .min_h_0()
+                .gap_3()
+                .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                    if event.keystroke.key == "escape" {
+                        this.close_yaml_preview(window, cx);
+                        cx.notify();
+                    }
+                }))
+                .child(
+                    card(cx)
+                        .h_flex()
+                        .items_center()
+                        .justify_between()
+                        .flex_wrap()
+                        .gap_3()
+                        .child(
+                            div()
+                                .h_flex()
+                                .items_center()
+                                .flex_wrap()
+                                .gap_2p5()
+                                .child(
+                                    Button::new("back-from-yaml-preview")
+                                        .small()
+                                        .icon(IconName::ArrowLeft)
+                                        .label("返回")
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.close_yaml_preview(window, cx);
+                                            cx.notify();
+                                        })),
+                                )
+                                .child(div().text_sm().font_semibold().child(title))
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(theme.muted_foreground)
+                                        .child(format!("{line_count} 行 · Ctrl+F 搜索 · Esc 返回")),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .h_flex()
+                                .items_center()
+                                .gap_3()
+                                .child(
+                                    Switch::new("yaml-preview-soft-wrap")
+                                        .small()
+                                        .checked(self.preview_yaml_soft_wrap)
+                                        .label("自动换行")
+                                        .on_change(cx.listener(|this, checked, window, cx| {
+                                            this.preview_yaml_soft_wrap = *checked;
+                                            this.preview_yaml_editor.update(cx, |state, cx| {
+                                                state.set_soft_wrap(*checked, window, cx);
+                                            });
+                                            cx.notify();
+                                        })),
+                                )
+                                .child(
+                                    Button::new("copy-yaml-preview")
+                                        .small()
+                                        .icon(IconName::Copy)
+                                        .label("复制全部")
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            let content =
+                                                this.preview_yaml_editor.read(cx).value().to_string();
+                                            cx.write_to_clipboard(ClipboardItem::new_string(
+                                                content,
+                                            ));
+                                            this.set_notice(false, "已复制完整配置内容到剪贴板");
+                                            cx.notify();
+                                        })),
+                                ),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .w_full()
+                        .child(
+                            Editor::new(&self.preview_yaml_editor)
+                                .readonly(true)
+                                .h(relative(1.))
+                                .w_full(),
+                        ),
+                )
+                .into_any_element();
+        }
+
         let active_id = self.settings.active_profile_id.clone();
 
         div()
@@ -136,11 +231,13 @@ impl MihomoApp {
                                     .small()
                                     .icon(IconName::Eye)
                                     .label("查看内置默认配置")
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.preview_yaml = Some((
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.open_yaml_preview(
                                             "内置默认合并配置（用户未覆盖时生效）".to_string(),
                                             config::default_merge_config_preview(),
-                                        ));
+                                            window,
+                                            cx,
+                                        );
                                         cx.notify();
                                     })),
                             ),
@@ -261,8 +358,10 @@ impl MihomoApp {
                                                 .small()
                                                 .icon(IconName::Eye)
                                                 .label("预览合并")
-                                                .on_click(cx.listener(move |this, _, _, cx| {
-                                                    this.preview_merged_profile(&pid_prev);
+                                                .on_click(cx.listener(move |this, _, window, cx| {
+                                                    this.preview_merged_profile(
+                                                        &pid_prev, window, cx,
+                                                    );
                                                     cx.notify();
                                                 })),
                                             )
@@ -346,50 +445,7 @@ impl MihomoApp {
                             })
                     })),
             )
-            // YAML Preview Panel
-            .when_some(self.preview_yaml.clone(), |el, (title, yaml)| {
-                el.child(
-                    card(cx)
-                        .v_flex()
-                        .gap_2()
-                        .child(
-                            div()
-                                .h_flex()
-                                .items_center()
-                                .justify_between()
-                                .child(
-                                    div()
-                                        .text_sm()
-                                        .font_semibold()
-                                        .child(title),
-                                )
-                                .child(
-                                    Button::new("close-yaml-preview")
-                                        .ghost()
-                                        .small()
-                                        .icon(IconName::X)
-                                        .label("关闭预览")
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.preview_yaml = None;
-                                            cx.notify();
-                                        })),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .p_3()
-                                .rounded_md()
-                                .bg(theme.background)
-                                .border_1()
-                                .border_color(theme.border)
-                                .font_family(theme.mono_font_family.clone())
-                                .text_size(theme.mono_font_size)
-                                .line_height(px(20.))
-                                .text_color(theme.foreground)
-                                .child(SelectableText::new("yaml-preview", yaml)),
-                        ),
-                )
-            })
+            .into_any_element()
     }
 
     pub fn render_providers_page(

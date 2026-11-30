@@ -9,12 +9,14 @@ use gpui_kit::assets::IconName;
 use gpui_kit::base::SelectableText;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::Input;
-use gpui_kit::component::scroll::ScrollableElement as _;
+use gpui_kit::component::scroll::{ScrollableElement as _, Scrollbar};
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, StyledExt as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use serde_json::json;
+use std::ops::Range;
+use std::rc::Rc;
 
 impl MihomoApp {
     pub fn render_tools_page(
@@ -65,22 +67,77 @@ impl MihomoApp {
     fn render_logs_tab(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let kw = self.log_search_input.read(cx).value().to_lowercase();
-        let (logs, paused, current_level) = {
+        let (paused, current_level, logs_revision, total_buffered) = {
             let t = self.telemetry.lock().unwrap();
-            let filtered = t
-                .logs
-                .iter()
-                .rev()
-                .filter(|l| {
-                    kw.is_empty()
-                        || l.payload.to_lowercase().contains(&kw)
-                        || l.level.to_lowercase().contains(&kw)
-                })
-                .take(250)
-                .cloned()
-                .collect::<Vec<_>>();
-            (filtered, t.logs_paused, t.log_level.clone())
+            (
+                t.logs_paused,
+                t.log_level.clone(),
+                t.logs_revision,
+                t.logs.len(),
+            )
         };
+
+        let logs = {
+            let mut cache = self.log_view_cache.borrow_mut();
+            if cache.revision != logs_revision
+                || cache.filter_kw != kw
+                || cache.total_buffered != total_buffered
+            {
+                let new_items: Vec<_> = {
+                    let t = self.telemetry.lock().unwrap();
+                    t.logs
+                        .iter()
+                        .rev()
+                        .filter(|l| {
+                            kw.is_empty()
+                                || l.payload.to_lowercase().contains(&kw)
+                                || l.level.to_lowercase().contains(&kw)
+                        })
+                        .cloned()
+                        .collect()
+                };
+
+                let filter_changed = cache.filter_kw != kw;
+                let old_len = cache.items.len();
+                let new_len = new_items.len();
+
+                if filter_changed || old_len == 0 || new_len == 0 {
+                    self.log_list_state
+                        .reset_with_uniform_height(new_len, px(24.));
+                } else {
+                    let old_head_seq = cache.items[0].seq;
+                    if let Some(prepended) = new_items.iter().position(|e| e.seq == old_head_seq) {
+                        if prepended > 0 {
+                            self.log_list_state.splice(0..0, prepended);
+                        }
+                        let after_prepend = old_len + prepended;
+                        if after_prepend > new_len {
+                            self.log_list_state.splice(new_len..after_prepend, 0);
+                        } else if after_prepend < new_len {
+                            self.log_list_state
+                                .reset_with_uniform_height(new_len, px(24.));
+                        }
+                    } else {
+                        self.log_list_state
+                            .reset_with_uniform_height(new_len, px(24.));
+                    }
+                }
+
+                cache.revision = logs_revision;
+                cache.filter_kw = kw.clone();
+                cache.total_buffered = total_buffered;
+                cache.items = Rc::new(new_items);
+            }
+            Rc::clone(&cache.items)
+        };
+
+        let shown_count = logs.len();
+        let copy_logs = Rc::clone(&logs);
+        let list_logs = Rc::clone(&logs);
+        let mono_font = theme.mono_font_family.clone();
+        let foreground = theme.foreground;
+        let palette =
+            LogHighlightPalette::for_mode(self.settings.dark_mode, theme.muted_foreground);
 
         div()
             .v_flex()
@@ -96,8 +153,27 @@ impl MihomoApp {
                     .gap_2()
                     .child(
                         div()
-                            .w(px(280.))
-                            .child(Input::new(&self.log_search_input).cleanable(true).small()),
+                            .h_flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .w(px(280.))
+                                    .child(Input::new(&self.log_search_input).cleanable(true).small()),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(theme.muted_foreground)
+                                    .child(if kw.is_empty() {
+                                        format!(
+                                            "共 {total_buffered} / {} 条",
+                                            crate::runtime::MAX_LOGS
+                                        )
+                                    } else {
+                                        format!("匹配 {shown_count} / {total_buffered} 条")
+                                    }),
+                            ),
                     )
                     .child(
                         div()
@@ -125,6 +201,32 @@ impl MihomoApp {
                                 },
                             ))
                             .child(
+                                Button::new("log-copy")
+                                    .xsmall()
+                                    .disabled(shown_count == 0)
+                                    .icon(IconName::Copy)
+                                    .label("复制")
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        let text = copy_logs
+                                            .iter()
+                                            .map(|entry| {
+                                                format!(
+                                                    "[{}] {}",
+                                                    entry.level.to_uppercase(),
+                                                    entry.payload
+                                                )
+                                            })
+                                            .collect::<Vec<_>>()
+                                            .join("\n");
+                                        cx.write_to_clipboard(ClipboardItem::new_string(text));
+                                        this.set_notice(
+                                            false,
+                                            format!("已复制 {} 条日志到剪贴板", copy_logs.len()),
+                                        );
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
                                 Button::new("log-pause")
                                     .xsmall()
                                     .icon(if paused {
@@ -145,7 +247,7 @@ impl MihomoApp {
                                     .icon(IconName::Trash)
                                     .label("清空")
                                     .on_click(cx.listener(|this, _, _, cx| {
-                                        this.telemetry.lock().unwrap().logs.clear();
+                                        this.telemetry.lock().unwrap().clear_logs();
                                         cx.notify();
                                     })),
                             ),
@@ -153,7 +255,7 @@ impl MihomoApp {
             )
             .child(
                 div()
-                    .id("logs-scroll")
+                    .relative()
                     .flex_1()
                     .min_h_0()
                     .p_3()
@@ -161,51 +263,52 @@ impl MihomoApp {
                     .bg(theme.background)
                     .border_1()
                     .border_color(theme.border)
-                    .overflow_y_scrollbar()
-                    .child(
-                        div()
-                            .v_flex()
-                            .gap_1()
-                            .w_full()
-                            .font_family(theme.mono_font_family.clone())
-                            .text_sm()
-                            .line_height(px(20.))
-                            .when(logs.is_empty(), |el| {
-                                el.child(
-                                    div()
-                                        .text_color(theme.muted_foreground)
-                                        .child("等待 Mihomo /logs WebSocket 日志流..."),
-                                )
-                            })
-                            .children(logs.into_iter().enumerate().map(|(index, entry)| {
-                                let lvl_color = match entry.level.as_str() {
-                                    "error" => theme.danger,
-                                    "warning" => theme.warning,
-                                    "debug" => theme.muted_foreground,
-                                    _ => theme.info,
+                    .when(logs.is_empty(), |el| {
+                        el.child(
+                            div()
+                                .font_family(theme.mono_font_family.clone())
+                                .text_sm()
+                                .line_height(px(20.))
+                                .text_color(theme.muted_foreground)
+                                .child(if total_buffered == 0 {
+                                    "等待 Mihomo /logs WebSocket 日志流..."
+                                } else {
+                                    "当前过滤条件下无匹配日志"
+                                }),
+                        )
+                    })
+                    .when(!logs.is_empty(), |el| {
+                        el.child(
+                            list(self.log_list_state.clone(), move |ix, _window, _cx| {
+                                let Some(entry) = list_logs.get(ix) else {
+                                    return div().into_any_element();
                                 };
+                                let (formatted, tag_len) =
+                                    format_log_line(&entry.level, &entry.payload);
+                                let highlights =
+                                    highlight_log_line(&formatted, tag_len, &entry.level, &palette);
                                 div()
-                                    .h_flex()
-                                    .gap_2()
-                                    .items_start()
+                                    .w_full()
+                                    .pb_1()
+                                    .pr_3()
+                                    .font_family(mono_font.clone())
+                                    .text_sm()
+                                    .line_height(px(20.))
+                                    .whitespace_normal()
+                                    .text_color(foreground)
                                     .child(
-                                        div()
-                                            .w(px(76.))
-                                            .flex_shrink_0()
-                                            .font_semibold()
-                                            .text_color(lvl_color)
-                                            .child(format!("[{}]", entry.level.to_uppercase())),
+                                        SelectableText::new(("log-line", entry.seq), formatted)
+                                            .document_order(ix as u64)
+                                            .highlights(highlights),
                                     )
-                                    .child(
-                                        div()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .whitespace_normal()
-                                            .text_color(theme.foreground)
-                                            .child(SelectableText::new(("log-payload", index), entry.payload)),
-                                    )
-                            })),
-                    ),
+                                    .into_any_element()
+                            })
+                            .size_full(),
+                        )
+                        .child(
+                            Scrollbar::vertical(&self.log_list_state).viewport_from_layout(),
+                        )
+                    }),
             )
     }
 
@@ -709,4 +812,405 @@ fn labeled_input(
                 .child(label.to_string()),
         )
         .child(Input::new(state).small())
+}
+
+#[derive(Clone, Copy)]
+struct LogHighlightPalette {
+    level_info: Hsla,
+    level_warning: Hsla,
+    level_error: Hsla,
+    protocol: Hsla,
+    target: Hsla,
+    rule: Hsla,
+    proxy: Hsla,
+    direct: Hsla,
+    muted: Hsla,
+}
+
+impl LogHighlightPalette {
+    fn for_mode(is_dark: bool, muted: Hsla) -> Self {
+        if is_dark {
+            Self {
+                level_info: rgb(0x38bdf8).into(),    // Sky 400
+                level_warning: rgb(0xfbbf24).into(), // Amber 400
+                level_error: rgb(0xf87171).into(),   // Red 400
+                protocol: rgb(0xa78bfa).into(),      // Violet 400
+                target: rgb(0x60a5fa).into(),        // Blue 400
+                rule: rgb(0xfb923c).into(),          // Orange 400
+                proxy: rgb(0x4ade80).into(),         // Green 400
+                direct: rgb(0x2dd4bf).into(),        // Teal 400
+                muted,
+            }
+        } else {
+            Self {
+                level_info: rgb(0x0284c7).into(),    // Sky 600
+                level_warning: rgb(0xb45309).into(), // Amber 700
+                level_error: rgb(0xdc2626).into(),   // Red 600
+                protocol: rgb(0x7c3aed).into(),      // Violet 600
+                target: rgb(0x1d4ed8).into(),        // Blue 700
+                rule: rgb(0xc2410c).into(),          // Orange 700
+                proxy: rgb(0x15803d).into(),         // Green 700
+                direct: rgb(0x0f766e).into(),        // Teal 700
+                muted,
+            }
+        }
+    }
+}
+
+fn format_log_line(level: &str, payload: &str) -> (String, usize) {
+    let tag = format!("[{}]", level.to_uppercase());
+    let tag_len = tag.len();
+    let formatted = format!("{tag:<9} {payload}");
+    (formatted, tag_len)
+}
+
+fn push_non_overlapping(
+    spans: &mut Vec<(Range<usize>, HighlightStyle)>,
+    line: &str,
+    range: Range<usize>,
+    style: HighlightStyle,
+) {
+    if range.start >= range.end
+        || range.end > line.len()
+        || !line.is_char_boundary(range.start)
+        || !line.is_char_boundary(range.end)
+    {
+        return;
+    }
+    if spans
+        .iter()
+        .any(|(existing, _)| existing.start < range.end && range.start < existing.end)
+    {
+        return;
+    }
+    spans.push((range, style));
+}
+
+fn is_protocol_tag(inner: &str) -> bool {
+    matches!(
+        inner.to_ascii_uppercase().as_str(),
+        "TCP"
+            | "UDP"
+            | "DNS"
+            | "TUN"
+            | "HTTP"
+            | "HTTPS"
+            | "SOCKS"
+            | "SOCKS5"
+            | "MIXED"
+            | "MITM"
+            | "SNIFF"
+            | "API"
+            | "REDIR"
+            | "TPROXY"
+            | "WG"
+            | "DOH"
+            | "DOT"
+            | "DOQ"
+            | "DHCP"
+    )
+}
+
+fn highlight_log_line(
+    line: &str,
+    tag_len: usize,
+    level: &str,
+    palette: &LogHighlightPalette,
+) -> Vec<(Range<usize>, HighlightStyle)> {
+    let mut spans: Vec<(Range<usize>, HighlightStyle)> = Vec::new();
+
+    // 1. Level prefix ([INFO], [WARNING], [ERROR], [DEBUG])
+    let lvl_color = match level {
+        "error" => palette.level_error,
+        "warning" => palette.level_warning,
+        "debug" => palette.muted,
+        _ => palette.level_info,
+    };
+    push_non_overlapping(
+        &mut spans,
+        line,
+        0..tag_len,
+        HighlightStyle {
+            color: Some(lvl_color),
+            font_weight: Some(FontWeight::SEMIBOLD),
+            ..Default::default()
+        },
+    );
+
+    let payload_start = line[tag_len..]
+        .find(|c: char| !c.is_whitespace())
+        .map(|off| tag_len + off)
+        .unwrap_or(line.len());
+    let payload = &line[payload_start..];
+    if payload.is_empty() {
+        return spans;
+    }
+
+    // 2. Trailing error clause (" error: ..." or " err: ...")
+    let err_pos = payload
+        .find(" error:")
+        .map(|i| i + 1)
+        .or_else(|| payload.find(" err:").map(|i| i + 1))
+        .or_else(|| {
+            if payload.starts_with("error:") || payload.starts_with("err:") {
+                Some(0)
+            } else {
+                None
+            }
+        });
+    let payload_active_end = if let Some(rel) = err_pos {
+        push_non_overlapping(
+            &mut spans,
+            line,
+            (payload_start + rel)..line.len(),
+            HighlightStyle {
+                color: Some(palette.level_error),
+                ..Default::default()
+            },
+        );
+        rel
+    } else {
+        payload.len()
+    };
+    let active = &payload[..payload_active_end];
+
+    // 3. Protocol tags like [TCP], [UDP], [DNS], [TUN]
+    let mut scan = 0;
+    while let Some(open_off) = active[scan..].find('[') {
+        let open = scan + open_off;
+        if let Some(close_off) = active[open + 1..].find(']') {
+            let close = open + 1 + close_off;
+            let inner = &active[open + 1..close];
+            if is_protocol_tag(inner) {
+                push_non_overlapping(
+                    &mut spans,
+                    line,
+                    (payload_start + open)..(payload_start + close + 1),
+                    HighlightStyle {
+                        color: Some(palette.protocol),
+                        font_weight: Some(FontWeight::SEMIBOLD),
+                        ..Default::default()
+                    },
+                );
+            }
+            scan = close + 1;
+        } else {
+            break;
+        }
+    }
+
+    // 4. Mihomo routing segments: "match <RULE>" and "using <OUTBOUND>"
+    let match_kw = active
+        .find(" match ")
+        .map(|i| i + 1)
+        .or_else(|| active.find("(match ").map(|i| i + 1));
+    if let Some(m_start) = match_kw {
+        let m_kw_end = m_start + "match".len();
+        push_non_overlapping(
+            &mut spans,
+            line,
+            (payload_start + m_start)..(payload_start + m_kw_end),
+            HighlightStyle {
+                color: Some(palette.muted),
+                ..Default::default()
+            },
+        );
+        let rule_area_start = m_kw_end + 1;
+        if rule_area_start < active.len() {
+            let rest = &active[rule_area_start..];
+            let rule_len = rest
+                .find(" using ")
+                .or_else(|| rest.find(')'))
+                .unwrap_or(rest.len());
+            let trimmed_len = rest[..rule_len].trim_end().len();
+            if trimmed_len > 0 {
+                push_non_overlapping(
+                    &mut spans,
+                    line,
+                    (payload_start + rule_area_start)
+                        ..(payload_start + rule_area_start + trimmed_len),
+                    HighlightStyle {
+                        color: Some(palette.rule),
+                        ..Default::default()
+                    },
+                );
+            }
+        }
+    }
+
+    if let Some(u_off) = active.find(" using ") {
+        let u_start = u_off + 1;
+        let u_kw_end = u_start + "using".len();
+        push_non_overlapping(
+            &mut spans,
+            line,
+            (payload_start + u_start)..(payload_start + u_kw_end),
+            HighlightStyle {
+                color: Some(palette.muted),
+                ..Default::default()
+            },
+        );
+        let proxy_start = u_kw_end + 1;
+        if proxy_start < active.len() {
+            let rest = &active[proxy_start..];
+            let proxy_end = rest.find(')').unwrap_or(rest.len());
+            let outbound = rest[..proxy_end].trim_end();
+            if !outbound.is_empty() {
+                let outbound_upper = outbound.to_ascii_uppercase();
+                let color = if outbound_upper.starts_with("REJECT") {
+                    palette.level_error
+                } else if outbound_upper == "DIRECT" {
+                    palette.direct
+                } else {
+                    palette.proxy
+                };
+                push_non_overlapping(
+                    &mut spans,
+                    line,
+                    (payload_start + proxy_start)..(payload_start + proxy_start + outbound.len()),
+                    HighlightStyle {
+                        color: Some(color),
+                        font_weight: Some(FontWeight::SEMIBOLD),
+                        ..Default::default()
+                    },
+                );
+            }
+        }
+    }
+
+    // 5. Connection arrow "src --> dst"
+    if let Some(arrow_rel) = active.find(" --> ") {
+        let arrow_start = arrow_rel + 1;
+        let arrow_end = arrow_start + 3;
+        let before = active[..arrow_rel].trim_end();
+        let src_start = before
+            .rfind(char::is_whitespace)
+            .map(|i| i + 1)
+            .unwrap_or(0);
+        if src_start < before.len() {
+            push_non_overlapping(
+                &mut spans,
+                line,
+                (payload_start + src_start)..(payload_start + before.len()),
+                HighlightStyle {
+                    color: Some(palette.muted),
+                    ..Default::default()
+                },
+            );
+        }
+        push_non_overlapping(
+            &mut spans,
+            line,
+            (payload_start + arrow_start)..(payload_start + arrow_end),
+            HighlightStyle {
+                color: Some(palette.muted),
+                ..Default::default()
+            },
+        );
+        let dst_start = arrow_rel + " --> ".len();
+        if dst_start < active.len() {
+            let rest = &active[dst_start..];
+            let dst_len = rest
+                .find(|c: char| c.is_whitespace() || c == ')')
+                .unwrap_or(rest.len());
+            if dst_len > 0 {
+                push_non_overlapping(
+                    &mut spans,
+                    line,
+                    (payload_start + dst_start)..(payload_start + dst_start + dst_len),
+                    HighlightStyle {
+                        color: Some(palette.target),
+                        ..Default::default()
+                    },
+                );
+            }
+        }
+    }
+
+    // 6. Scheme URLs (http://, https://, udp://, tcp://, tls://, quic://)
+    for scheme in ["https://", "http://", "udp://", "tcp://", "tls://", "quic://"] {
+        let mut cursor = 0;
+        while let Some(off) = active[cursor..].find(scheme) {
+            let start = cursor + off;
+            let rest = &active[start..];
+            let len = rest
+                .find(|c: char| c.is_whitespace() || matches!(c, ')' | ',' | '"' | '\''))
+                .unwrap_or(rest.len());
+            push_non_overlapping(
+                &mut spans,
+                line,
+                (payload_start + start)..(payload_start + start + len),
+                HighlightStyle {
+                    color: Some(palette.target),
+                    ..Default::default()
+                },
+            );
+            cursor = start + len.max(1);
+        }
+    }
+
+    spans.sort_by_key(|(range, _)| range.start);
+    spans
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{LogHighlightPalette, format_log_line, highlight_log_line};
+    use gpui_kit::{HighlightStyle, rgb};
+    use std::ops::Range;
+
+    fn test_palette() -> LogHighlightPalette {
+        LogHighlightPalette::for_mode(false, rgb(0x737373).into())
+    }
+
+    fn assert_valid_highlights(line: &str, spans: &[(Range<usize>, HighlightStyle)]) {
+        let mut prev_end = 0;
+        for (range, _) in spans {
+            assert!(range.start < range.end, "empty range: {range:?}");
+            assert!(range.end <= line.len(), "out of bounds: {range:?}");
+            assert!(line.is_char_boundary(range.start), "bad start: {range:?}");
+            assert!(line.is_char_boundary(range.end), "bad end: {range:?}");
+            assert!(
+                range.start >= prev_end,
+                "overlapping or unsorted ranges: prev_end={prev_end}, range={range:?}"
+            );
+            prev_end = range.end;
+        }
+    }
+
+    #[test]
+    fn highlights_standard_mihomo_tcp_route_with_unicode_proxy() {
+        let payload = "[TCP] 127.0.0.1:54321 --> api.github.com:443 match DomainSuffix(github.com) using 🚀 节点选择[🇭🇰 香港 01]";
+        let (line, tag_len) = format_log_line("info", payload);
+        let spans = highlight_log_line(&line, tag_len, "info", &test_palette());
+        assert_valid_highlights(&line, &spans);
+
+        let texts: Vec<&str> = spans.iter().map(|(r, _)| &line[r.clone()]).collect();
+        assert!(texts.contains(&"[INFO]"));
+        assert!(texts.contains(&"[TCP]"));
+        assert!(texts.contains(&"127.0.0.1:54321"));
+        assert!(texts.contains(&"-->"));
+        assert!(texts.contains(&"api.github.com:443"));
+        assert!(texts.contains(&"DomainSuffix(github.com)"));
+        assert!(texts.contains(&"🚀 节点选择[🇭🇰 香港 01]"));
+    }
+
+    #[test]
+    fn highlights_dial_error_and_dns_url_without_overlap() {
+        let payload = "[TCP] dial Proxy (match Match using REJECT) 198.18.0.1:1234 --> example.com:443 error: i/o timeout";
+        let (line, tag_len) = format_log_line("warning", payload);
+        let spans = highlight_log_line(&line, tag_len, "warning", &test_palette());
+        assert_valid_highlights(&line, &spans);
+        assert!(spans.iter().any(|(r, _)| &line[r.clone()] == "error: i/o timeout"));
+
+        let dns_payload = "[DNS] resolve example.com A from https://dns.google/dns-query";
+        let (dns_line, dns_tag) = format_log_line("debug", dns_payload);
+        let dns_spans = highlight_log_line(&dns_line, dns_tag, "debug", &test_palette());
+        assert_valid_highlights(&dns_line, &dns_spans);
+        assert!(
+            dns_spans
+                .iter()
+                .any(|(r, _)| &dns_line[r.clone()] == "https://dns.google/dns-query")
+        );
+    }
 }
