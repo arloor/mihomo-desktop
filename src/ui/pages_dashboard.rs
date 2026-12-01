@@ -1,5 +1,7 @@
 use crate::config::{format_bytes, format_speed};
 use crate::geo::{GeoRegion, NodeGeoInfo};
+use crate::mihomo::TrafficPoint;
+use crate::runtime::MAX_TRAFFIC_HISTORY;
 use crate::system::proxy::SystemProxyTakeoverState;
 use crate::system::service::ServiceState;
 use crate::ui::app::MihomoApp;
@@ -11,6 +13,7 @@ use crate::ui::{
 use gpui_kit::assets::IconName;
 use gpui_kit::base::SelectableText;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::chart::AreaChart;
 use gpui_kit::component::input::Input;
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::switch::Switch;
@@ -96,12 +99,29 @@ impl MihomoApp {
                 if t.stack.is_empty() { "system" } else { &t.stack }
             ));
 
-        let max_speed = history
+        let chart_samples = build_traffic_chart_samples(
+            &history,
+            MAX_TRAFFIC_HISTORY,
+            chrono::Local::now().timestamp(),
+        );
+        let max_speed = chart_samples
             .iter()
             .map(|p| p.down.max(p.up))
             .max()
-            .unwrap_or(1)
-            .max(1024);
+            .unwrap_or(0);
+        let y_max = nice_speed_ceiling(max_speed);
+        let down_color = theme.success;
+        let up_color = theme.info;
+        let down_fill = linear_gradient(
+            180.,
+            linear_color_stop(down_color.opacity(0.24), 0.),
+            linear_color_stop(down_color.opacity(0.02), 1.),
+        );
+        let up_fill = linear_gradient(
+            180.,
+            linear_color_stop(up_color.opacity(0.24), 0.),
+            linear_color_stop(up_color.opacity(0.02), 1.),
+        );
 
         div()
             .id("dashboard-scroll")
@@ -582,48 +602,49 @@ impl MihomoApp {
                     )
                     .child(
                         div()
-                            .h_flex()
-                            .items_end()
-                            .gap(px(2.))
-                            .h(px(88.))
+                            .h(px(164.))
                             .w_full()
-                            .p_2()
+                            .px_3()
+                            .pt_3()
+                            .pb_2()
                             .rounded_md()
                             .bg(theme.background.opacity(0.6))
                             .border_1()
                             .border_color(theme.border)
-                            .children((0..60usize).map(|idx| {
-                                let offset = 60usize.saturating_sub(history.len());
-                                let pt = if idx >= offset {
-                                    history.get(idx - offset).copied().unwrap_or_default()
-                                } else {
-                                    Default::default()
-                                };
-                                let down_h = ((pt.down as f32 / max_speed as f32) * 68.0)
-                                    .clamp(2.0, 68.0);
-                                let up_h = ((pt.up as f32 / max_speed as f32) * 68.0)
-                                    .clamp(1.0, 68.0);
-                                div()
-                                    .flex_1()
-                                    .h_full()
-                                    .h_flex()
-                                    .items_end()
-                                    .gap(px(1.))
-                                    .child(
-                                        div()
-                                            .flex_1()
-                                            .h(px(down_h))
-                                            .rounded_t(px(2.))
-                                            .bg(theme.success.opacity(0.75)),
-                                    )
-                                    .child(
-                                        div()
-                                            .flex_1()
-                                            .h(px(up_h))
-                                            .rounded_t(px(2.))
-                                            .bg(theme.info.opacity(0.75)),
-                                    )
-                            })),
+                            .child(
+                                AreaChart::new(chart_samples)
+                                    .id("dashboard-traffic-chart")
+                                    .appear(false)
+                                    .x(|p| p.time_label.clone())
+                                    .y(|p| p.down as f64)
+                                    .stroke(down_color)
+                                    .fill(down_fill)
+                                    .linear()
+                                    .name("下载")
+                                    .y(|p| p.up as f64)
+                                    .stroke(up_color)
+                                    .fill(up_fill)
+                                    .linear()
+                                    .name("上传")
+                                    .y_domain(0.0, y_max as f64)
+                                    .y_padding(0.0, 0.0)
+                                    .y_axis(true)
+                                    .y_tick_count(3)
+                                    .y_tick_format(|v| {
+                                        format_speed_axis(v.max(0.0).round() as u64)
+                                    })
+                                    .x_axis(true)
+                                    .x_tick_count(5)
+                                    .grid(true)
+                                    .grid_dashed(true)
+                                    .tooltip_title(|p| p.time_label.clone())
+                                    .tooltip_value(|_p, _idx, v| {
+                                        format_speed(v.max(0.0).round() as u64).into()
+                                    })
+                                    .tooltip_value_color(move |_p, idx, _| {
+                                        if idx == 0 { down_color } else { up_color }
+                                    }),
+                            ),
                     ),
             )
             // 5. Active Profile Summary Card
@@ -1632,4 +1653,180 @@ fn stat_cell(label: &str, value: String, color: Hsla, cx: &App) -> Div {
                 .child(label.to_string()),
         )
         .child(div().text_base().font_bold().text_color(color).child(value))
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct TrafficChartSample {
+    time_label: SharedString,
+    down: u64,
+    up: u64,
+}
+
+fn format_timestamp_hms(ts: i64) -> SharedString {
+    chrono::DateTime::from_timestamp(ts, 0)
+        .map(|dt| {
+            dt.with_timezone(&chrono::Local)
+                .format("%H:%M:%S")
+                .to_string()
+        })
+        .unwrap_or_else(|| "--:--:--".to_string())
+        .into()
+}
+
+fn build_traffic_chart_samples(
+    history: &[TrafficPoint],
+    window_len: usize,
+    now_ts: i64,
+) -> Vec<TrafficChartSample> {
+    let window_len = window_len.max(2);
+    let slice = if history.len() > window_len {
+        &history[history.len() - window_len..]
+    } else {
+        history
+    };
+    let offset = window_len.saturating_sub(slice.len());
+    let first_ts = slice
+        .first()
+        .map(|p| p.timestamp)
+        .filter(|&ts| ts > 0)
+        .unwrap_or_else(|| now_ts - slice.len().saturating_sub(1) as i64);
+
+    (0..window_len)
+        .map(|idx| {
+            if idx >= offset {
+                let rel = idx - offset;
+                let pt = slice[rel];
+                let ts = if pt.timestamp > 0 {
+                    pt.timestamp
+                } else {
+                    first_ts + rel as i64
+                };
+                TrafficChartSample {
+                    time_label: format_timestamp_hms(ts),
+                    down: pt.down,
+                    up: pt.up,
+                }
+            } else {
+                let ts = if slice.is_empty() {
+                    now_ts - (window_len - 1 - idx) as i64
+                } else {
+                    first_ts - (offset - idx) as i64
+                };
+                TrafficChartSample {
+                    time_label: format_timestamp_hms(ts),
+                    down: 0,
+                    up: 0,
+                }
+            }
+        })
+        .collect()
+}
+
+fn nice_speed_ceiling(raw_max: u64) -> u64 {
+    const MIN_CEILING: u64 = 1024;
+    if raw_max == 0 {
+        return MIN_CEILING;
+    }
+    let target = ((raw_max as f64) * 1.12).ceil() as u64;
+    if target <= MIN_CEILING {
+        return MIN_CEILING;
+    }
+    const STEPS: [u64; 17] = [
+        1, 2, 4, 5, 8, 10, 20, 40, 50, 80, 100, 200, 250, 400, 500, 800, 1024,
+    ];
+    let mut unit: u64 = 1024;
+    for _ in 0..5 {
+        for &step in &STEPS {
+            if let Some(candidate) = unit.checked_mul(step) {
+                if candidate >= target {
+                    return candidate;
+                }
+            }
+        }
+        match unit.checked_mul(1024) {
+            Some(next) => unit = next,
+            None => break,
+        }
+    }
+    target
+}
+
+fn format_speed_axis(bytes_per_sec: u64) -> SharedString {
+    const UNITS: [&str; 5] = ["B", "KB", "MB", "GB", "TB"];
+    let mut val = bytes_per_sec as f64;
+    let mut idx = 0;
+    while val >= 1024.0 && idx < UNITS.len() - 1 {
+        val /= 1024.0;
+        idx += 1;
+    }
+    if idx == 0 {
+        format!("{bytes_per_sec} B/s").into()
+    } else if (val - val.round()).abs() < 0.01 {
+        format!("{:.0} {}/s", val.round(), UNITS[idx]).into()
+    } else if (val * 10.0 - (val * 10.0).round()).abs() < 0.05 {
+        format!("{val:.1} {}/s", UNITS[idx]).into()
+    } else {
+        format!("{val:.2} {}/s", UNITS[idx]).into()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        TrafficPoint, build_traffic_chart_samples, format_speed_axis, format_timestamp_hms,
+        nice_speed_ceiling,
+    };
+
+    #[test]
+    fn nice_speed_ceiling_keeps_clean_binary_bounds() {
+        assert_eq!(nice_speed_ceiling(0), 1024);
+        assert_eq!(nice_speed_ceiling(886), 1024);
+        assert_eq!(nice_speed_ceiling(950), 2048);
+        assert_eq!(nice_speed_ceiling(450 * 1024), 800 * 1024);
+        assert_eq!(nice_speed_ceiling(1024 * 1024), 2 * 1024 * 1024);
+    }
+
+    #[test]
+    fn format_speed_axis_trims_redundant_zeros() {
+        assert_eq!(format_speed_axis(0).as_ref(), "0 B/s");
+        assert_eq!(format_speed_axis(512).as_ref(), "512 B/s");
+        assert_eq!(format_speed_axis(1024).as_ref(), "1 KB/s");
+        assert_eq!(format_speed_axis(2560).as_ref(), "2.5 KB/s");
+        assert_eq!(format_speed_axis(2 * 1024 * 1024).as_ref(), "2 MB/s");
+    }
+
+    #[test]
+    fn build_traffic_chart_samples_right_aligns_history_with_timestamps() {
+        let history = vec![
+            TrafficPoint {
+                up: 100,
+                down: 200,
+                timestamp: 1_700_000_010,
+            },
+            TrafficPoint {
+                up: 300,
+                down: 400,
+                timestamp: 1_700_000_011,
+            },
+        ];
+        let samples = build_traffic_chart_samples(&history, 5, 1_700_000_011);
+        assert_eq!(samples.len(), 5);
+        assert_eq!(samples[0].down, 0);
+        assert_eq!(samples[2].down, 0);
+        assert_eq!(samples[3].down, 200);
+        assert_eq!(samples[3].up, 100);
+        assert_eq!(samples[4].down, 400);
+        assert_eq!(samples[4].up, 300);
+        assert_eq!(samples[0].time_label, format_timestamp_hms(1_700_000_007));
+        assert_eq!(samples[4].time_label, format_timestamp_hms(1_700_000_011));
+    }
+
+    #[test]
+    fn build_traffic_chart_samples_handles_empty_history() {
+        let samples = build_traffic_chart_samples(&[], 4, 1_700_000_010);
+        assert_eq!(samples.len(), 4);
+        assert!(samples.iter().all(|s| s.down == 0 && s.up == 0));
+        assert_eq!(samples[0].time_label, format_timestamp_hms(1_700_000_007));
+        assert_eq!(samples[3].time_label, format_timestamp_hms(1_700_000_010));
+    }
 }

@@ -659,6 +659,8 @@ pub struct TrafficPoint {
     pub up: u64,
     #[serde(default)]
     pub down: u64,
+    #[serde(skip)]
+    pub timestamp: i64,
 }
 
 #[derive(Debug, Clone, Copy, Deserialize, Default)]
@@ -673,6 +675,8 @@ pub struct MemoryInfo {
 pub struct LogEntry {
     #[serde(skip)]
     pub seq: u64,
+    #[serde(skip)]
+    pub time: String,
     #[serde(rename = "type", default)]
     pub level: String,
     #[serde(default)]

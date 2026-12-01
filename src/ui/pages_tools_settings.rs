@@ -9,7 +9,7 @@ use gpui_kit::assets::IconName;
 use gpui_kit::base::SelectableText;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::Input;
-use gpui_kit::component::scroll::{ScrollableElement as _, Scrollbar};
+use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, StyledExt as _};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -90,6 +90,7 @@ impl MihomoApp {
                         .rev()
                         .filter(|l| {
                             kw.is_empty()
+                                || l.time.to_lowercase().contains(&kw)
                                 || l.payload.to_lowercase().contains(&kw)
                                 || l.level.to_lowercase().contains(&kw)
                         })
@@ -98,30 +99,7 @@ impl MihomoApp {
                 };
 
                 let filter_changed = cache.filter_kw != kw;
-                let old_len = cache.items.len();
-                let new_len = new_items.len();
-
-                if filter_changed || old_len == 0 || new_len == 0 {
-                    self.log_list_state
-                        .reset_with_uniform_height(new_len, px(24.));
-                } else {
-                    let old_head_seq = cache.items[0].seq;
-                    if let Some(prepended) = new_items.iter().position(|e| e.seq == old_head_seq) {
-                        if prepended > 0 {
-                            self.log_list_state.splice(0..0, prepended);
-                        }
-                        let after_prepend = old_len + prepended;
-                        if after_prepend > new_len {
-                            self.log_list_state.splice(new_len..after_prepend, 0);
-                        } else if after_prepend < new_len {
-                            self.log_list_state
-                                .reset_with_uniform_height(new_len, px(24.));
-                        }
-                    } else {
-                        self.log_list_state
-                            .reset_with_uniform_height(new_len, px(24.));
-                    }
-                }
+                sync_log_list_state(&self.log_list_state, &cache.items, &new_items, filter_changed);
 
                 cache.revision = logs_revision;
                 cache.filter_kw = kw.clone();
@@ -132,6 +110,8 @@ impl MihomoApp {
         };
 
         let shown_count = logs.len();
+        let is_at_top = is_log_list_at_top(&self.log_list_state);
+        let show_back_to_latest = !logs.is_empty() && !is_at_top;
         let copy_logs = Rc::clone(&logs);
         let list_logs = Rc::clone(&logs);
         let mono_font = theme.mono_font_family.clone();
@@ -173,7 +153,17 @@ impl MihomoApp {
                                     } else {
                                         format!("匹配 {shown_count} / {total_buffered} 条")
                                     }),
-                            ),
+                            )
+                            .when(!logs.is_empty(), |el| {
+                                let (status_text, status_color) = if paused {
+                                    ("· 已暂停", theme.muted_foreground)
+                                } else if is_at_top {
+                                    ("· 实时跟随", theme.success)
+                                } else {
+                                    ("· 浏览历史", theme.muted_foreground)
+                                };
+                                el.child(div().text_xs().text_color(status_color).child(status_text))
+                            }),
                     )
                     .child(
                         div()
@@ -210,11 +200,20 @@ impl MihomoApp {
                                         let text = copy_logs
                                             .iter()
                                             .map(|entry| {
-                                                format!(
-                                                    "[{}] {}",
-                                                    entry.level.to_uppercase(),
-                                                    entry.payload
-                                                )
+                                                if entry.time.is_empty() {
+                                                    format!(
+                                                        "[{}] {}",
+                                                        entry.level.to_uppercase(),
+                                                        entry.payload
+                                                    )
+                                                } else {
+                                                    format!(
+                                                        "{} [{}] {}",
+                                                        entry.time,
+                                                        entry.level.to_uppercase(),
+                                                        entry.payload
+                                                    )
+                                                }
                                             })
                                             .collect::<Vec<_>>()
                                             .join("\n");
@@ -255,10 +254,10 @@ impl MihomoApp {
             )
             .child(
                 div()
-                    .relative()
+                    .v_flex()
                     .flex_1()
                     .min_h_0()
-                    .p_3()
+                    .py_3()
                     .rounded_lg()
                     .bg(theme.background)
                     .border_1()
@@ -266,6 +265,7 @@ impl MihomoApp {
                     .when(logs.is_empty(), |el| {
                         el.child(
                             div()
+                                .px_3()
                                 .font_family(theme.mono_font_family.clone())
                                 .text_sm()
                                 .line_height(px(20.))
@@ -279,34 +279,70 @@ impl MihomoApp {
                     })
                     .when(!logs.is_empty(), |el| {
                         el.child(
-                            list(self.log_list_state.clone(), move |ix, _window, _cx| {
-                                let Some(entry) = list_logs.get(ix) else {
-                                    return div().into_any_element();
-                                };
-                                let (formatted, tag_len) =
-                                    format_log_line(&entry.level, &entry.payload);
-                                let highlights =
-                                    highlight_log_line(&formatted, tag_len, &entry.level, &palette);
-                                div()
-                                    .w_full()
-                                    .pb_1()
-                                    .pr_3()
-                                    .font_family(mono_font.clone())
-                                    .text_sm()
-                                    .line_height(px(20.))
-                                    .whitespace_normal()
-                                    .text_color(foreground)
-                                    .child(
-                                        SelectableText::new(("log-line", entry.seq), formatted)
-                                            .document_order(ix as u64)
-                                            .highlights(highlights),
+                            div()
+                                .relative()
+                                .flex_1()
+                                .min_h_0()
+                                .w_full()
+                                .child(
+                                    list(self.log_list_state.clone(), move |ix, _window, _cx| {
+                                        let Some(entry) = list_logs.get(ix) else {
+                                            return div().into_any_element();
+                                        };
+                                        let formatted = format_log_line(
+                                            &entry.time,
+                                            &entry.level,
+                                            &entry.payload,
+                                        );
+                                        let highlights =
+                                            highlight_log_line(&formatted, &entry.level, &palette);
+                                        div()
+                                            .w_full()
+                                            .pb_1()
+                                            .pr_3()
+                                            .font_family(mono_font.clone())
+                                            .text_sm()
+                                            .line_height(px(20.))
+                                            .whitespace_normal()
+                                            .text_color(foreground)
+                                            .child(
+                                                SelectableText::new(
+                                                    ("log-line", entry.seq),
+                                                    formatted.text,
+                                                )
+                                                .document_order(ix as u64)
+                                                .highlights(highlights),
+                                            )
+                                            .into_any_element()
+                                    })
+                                    .size_full()
+                                    .px_3(),
+                                )
+                                .vertical_scrollbar(&self.log_list_state)
+                                .when(show_back_to_latest, |el| {
+                                    el.child(
+                                        div()
+                                            .absolute()
+                                            .right_5()
+                                            .bottom_2()
+                                            .rounded_full()
+                                            .shadow_md()
+                                            .child(
+                                                Button::new("log-back-to-latest")
+                                                    .primary()
+                                                    .small()
+                                                    .rounded(px(999.))
+                                                    .icon(IconName::ArrowUpToLine)
+                                                    .label("回到最新")
+                                                    .on_click(cx.listener(|this, _, _, cx| {
+                                                        scroll_log_list_to_latest(
+                                                            &this.log_list_state,
+                                                        );
+                                                        cx.notify();
+                                                    })),
+                                            ),
                                     )
-                                    .into_any_element()
-                            })
-                            .size_full(),
-                        )
-                        .child(
-                            Scrollbar::vertical(&self.log_list_state).viewport_from_layout(),
+                                }),
                         )
                     }),
             )
@@ -857,11 +893,88 @@ impl LogHighlightPalette {
     }
 }
 
-fn format_log_line(level: &str, payload: &str) -> (String, usize) {
+fn is_log_list_at_top(state: &ListState) -> bool {
+    let scroll_top = state.logical_scroll_top();
+    scroll_top.item_ix == 0 && scroll_top.offset_in_item <= px(1.)
+}
+
+fn scroll_log_list_to_latest(state: &ListState) {
+    state.scroll_to(ListOffset {
+        item_ix: 0,
+        offset_in_item: px(0.),
+    });
+}
+
+fn sync_log_list_state(
+    state: &ListState,
+    old_items: &[crate::mihomo::LogEntry],
+    new_items: &[crate::mihomo::LogEntry],
+    filter_changed: bool,
+) {
+    let old_len = old_items.len();
+    let new_len = new_items.len();
+    let was_at_top = is_log_list_at_top(state);
+
+    if filter_changed || old_len == 0 || new_len == 0 {
+        state.reset_with_uniform_height(new_len, px(24.));
+        return;
+    }
+
+    let old_head_seq = old_items[0].seq;
+    if let Some(prepended) = new_items.iter().position(|e| e.seq == old_head_seq) {
+        if prepended > 0 {
+            state.splice(0..0, prepended);
+        }
+        let after_prepend = old_len + prepended;
+        if after_prepend > new_len {
+            state.splice(new_len..after_prepend, 0);
+        } else if after_prepend < new_len {
+            state.reset_with_uniform_height(new_len, px(24.));
+            return;
+        }
+        // Keep the viewport pinned to index 0 whenever the user is already at the top,
+        // even if a previous scroll left `ListState`'s scroll_anchor set to `Some((0, 0))`
+        // (which `splice(0..0, prepended)` would otherwise shift down by `prepended`).
+        if prepended > 0 && was_at_top {
+            scroll_log_list_to_latest(state);
+        }
+    } else {
+        state.reset_with_uniform_height(new_len, px(24.));
+    }
+}
+
+struct FormattedLogLine {
+    text: String,
+    time_range: Range<usize>,
+    level_range: Range<usize>,
+    payload_start: usize,
+}
+
+fn format_log_line(time: &str, level: &str, payload: &str) -> FormattedLogLine {
     let tag = format!("[{}]", level.to_uppercase());
-    let tag_len = tag.len();
-    let formatted = format!("{tag:<9} {payload}");
-    (formatted, tag_len)
+    if time.is_empty() {
+        let level_range = 0..tag.len();
+        let text = format!("{tag:<9} {payload}");
+        let payload_start = text.len() - payload.len();
+        FormattedLogLine {
+            text,
+            time_range: 0..0,
+            level_range,
+            payload_start,
+        }
+    } else {
+        let time_range = 0..time.len();
+        let level_start = time.len() + 1;
+        let level_range = level_start..(level_start + tag.len());
+        let text = format!("{time} {tag:<9} {payload}");
+        let payload_start = text.len() - payload.len();
+        FormattedLogLine {
+            text,
+            time_range,
+            level_range,
+            payload_start,
+        }
+    }
 }
 
 fn push_non_overlapping(
@@ -912,12 +1025,25 @@ fn is_protocol_tag(inner: &str) -> bool {
 }
 
 fn highlight_log_line(
-    line: &str,
-    tag_len: usize,
+    formatted: &FormattedLogLine,
     level: &str,
     palette: &LogHighlightPalette,
 ) -> Vec<(Range<usize>, HighlightStyle)> {
+    let line = formatted.text.as_str();
     let mut spans: Vec<(Range<usize>, HighlightStyle)> = Vec::new();
+
+    // 0. Timestamp prefix (e.g. 23:19:55)
+    if !formatted.time_range.is_empty() {
+        push_non_overlapping(
+            &mut spans,
+            line,
+            formatted.time_range.clone(),
+            HighlightStyle {
+                color: Some(palette.muted),
+                ..Default::default()
+            },
+        );
+    }
 
     // 1. Level prefix ([INFO], [WARNING], [ERROR], [DEBUG])
     let lvl_color = match level {
@@ -929,7 +1055,7 @@ fn highlight_log_line(
     push_non_overlapping(
         &mut spans,
         line,
-        0..tag_len,
+        formatted.level_range.clone(),
         HighlightStyle {
             color: Some(lvl_color),
             font_weight: Some(FontWeight::SEMIBOLD),
@@ -937,10 +1063,7 @@ fn highlight_log_line(
         },
     );
 
-    let payload_start = line[tag_len..]
-        .find(|c: char| !c.is_whitespace())
-        .map(|off| tag_len + off)
-        .unwrap_or(line.len());
+    let payload_start = formatted.payload_start;
     let payload = &line[payload_start..];
     if payload.is_empty() {
         return spans;
@@ -1155,12 +1278,25 @@ fn highlight_log_line(
 
 #[cfg(test)]
 mod tests {
-    use super::{LogHighlightPalette, format_log_line, highlight_log_line};
-    use gpui_kit::{HighlightStyle, rgb};
+    use super::{
+        LogHighlightPalette, format_log_line, highlight_log_line, is_log_list_at_top,
+        scroll_log_list_to_latest, sync_log_list_state,
+    };
+    use crate::mihomo::LogEntry;
+    use gpui_kit::{HighlightStyle, ListAlignment, ListOffset, ListState, px, rgb};
     use std::ops::Range;
 
     fn test_palette() -> LogHighlightPalette {
         LogHighlightPalette::for_mode(false, rgb(0x737373).into())
+    }
+
+    fn make_entry(seq: u64) -> LogEntry {
+        LogEntry {
+            seq,
+            time: "23:19:55".to_string(),
+            level: "info".to_string(),
+            payload: format!("log #{seq}"),
+        }
     }
 
     fn assert_valid_highlights(line: &str, spans: &[(Range<usize>, HighlightStyle)]) {
@@ -1181,11 +1317,15 @@ mod tests {
     #[test]
     fn highlights_standard_mihomo_tcp_route_with_unicode_proxy() {
         let payload = "[TCP] 127.0.0.1:54321 --> api.github.com:443 match DomainSuffix(github.com) using 🚀 节点选择[🇭🇰 香港 01]";
-        let (line, tag_len) = format_log_line("info", payload);
-        let spans = highlight_log_line(&line, tag_len, "info", &test_palette());
-        assert_valid_highlights(&line, &spans);
+        let formatted = format_log_line("23:19:55", "info", payload);
+        let spans = highlight_log_line(&formatted, "info", &test_palette());
+        assert_valid_highlights(&formatted.text, &spans);
 
-        let texts: Vec<&str> = spans.iter().map(|(r, _)| &line[r.clone()]).collect();
+        let texts: Vec<&str> = spans
+            .iter()
+            .map(|(r, _)| &formatted.text[r.clone()])
+            .collect();
+        assert!(texts.contains(&"23:19:55"));
         assert!(texts.contains(&"[INFO]"));
         assert!(texts.contains(&"[TCP]"));
         assert!(texts.contains(&"127.0.0.1:54321"));
@@ -1198,19 +1338,59 @@ mod tests {
     #[test]
     fn highlights_dial_error_and_dns_url_without_overlap() {
         let payload = "[TCP] dial Proxy (match Match using REJECT) 198.18.0.1:1234 --> example.com:443 error: i/o timeout";
-        let (line, tag_len) = format_log_line("warning", payload);
-        let spans = highlight_log_line(&line, tag_len, "warning", &test_palette());
-        assert_valid_highlights(&line, &spans);
-        assert!(spans.iter().any(|(r, _)| &line[r.clone()] == "error: i/o timeout"));
+        let formatted = format_log_line("08:05:09", "warning", payload);
+        let spans = highlight_log_line(&formatted, "warning", &test_palette());
+        assert_valid_highlights(&formatted.text, &spans);
+        assert!(
+            spans
+                .iter()
+                .any(|(r, _)| &formatted.text[r.clone()] == "08:05:09")
+        );
+        assert!(
+            spans
+                .iter()
+                .any(|(r, _)| &formatted.text[r.clone()] == "error: i/o timeout")
+        );
 
         let dns_payload = "[DNS] resolve example.com A from https://dns.google/dns-query";
-        let (dns_line, dns_tag) = format_log_line("debug", dns_payload);
-        let dns_spans = highlight_log_line(&dns_line, dns_tag, "debug", &test_palette());
-        assert_valid_highlights(&dns_line, &dns_spans);
+        let dns_formatted = format_log_line("", "debug", dns_payload);
+        let dns_spans = highlight_log_line(&dns_formatted, "debug", &test_palette());
+        assert_valid_highlights(&dns_formatted.text, &dns_spans);
         assert!(
             dns_spans
                 .iter()
-                .any(|(r, _)| &dns_line[r.clone()] == "https://dns.google/dns-query")
+                .any(|(r, _)| &dns_formatted.text[r.clone()] == "https://dns.google/dns-query")
         );
+    }
+
+    #[test]
+    fn keeps_following_latest_when_at_top_and_preserves_position_when_scrolled() {
+        let state = ListState::new(0, ListAlignment::Top, px(240.));
+        let initial: Vec<_> = (1..=5).rev().map(make_entry).collect();
+        sync_log_list_state(&state, &[], &initial, false);
+        assert!(is_log_list_at_top(&state));
+
+        // Simulate user scrolling down to item 2.
+        state.scroll_to(ListOffset {
+            item_ix: 2,
+            offset_in_item: px(0.),
+        });
+        assert!(!is_log_list_at_top(&state));
+
+        // New logs arrive while scrolled down -> keep reading position anchored.
+        let batch2: Vec<_> = (1..=7).rev().map(make_entry).collect();
+        sync_log_list_state(&state, &initial, &batch2, false);
+        assert_eq!(state.logical_scroll_top().item_ix, 4);
+        assert!(!is_log_list_at_top(&state));
+
+        // User clicks "回到最新" (or scrolls back to top) -> returns to index 0.
+        scroll_log_list_to_latest(&state);
+        assert!(is_log_list_at_top(&state));
+
+        // More new logs arrive while back at top -> stays pinned at index 0.
+        let batch3: Vec<_> = (1..=10).rev().map(make_entry).collect();
+        sync_log_list_state(&state, &batch2, &batch3, false);
+        assert!(is_log_list_at_top(&state));
+        assert_eq!(state.logical_scroll_top().item_ix, 0);
     }
 }

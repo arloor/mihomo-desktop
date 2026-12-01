@@ -44,7 +44,10 @@ impl LiveTelemetry {
         }
     }
 
-    pub fn push_traffic(&mut self, point: TrafficPoint) {
+    pub fn push_traffic(&mut self, mut point: TrafficPoint) {
+        if point.timestamp == 0 {
+            point.timestamp = chrono::Local::now().timestamp();
+        }
         self.current_traffic = point;
         if self.traffic_history.len() >= MAX_TRAFFIC_HISTORY {
             self.traffic_history.pop_front();
@@ -58,6 +61,9 @@ impl LiveTelemetry {
         }
         self.next_log_seq = self.next_log_seq.wrapping_add(1);
         entry.seq = self.next_log_seq;
+        if entry.time.is_empty() {
+            entry.time = chrono::Local::now().format("%H:%M:%S").to_string();
+        }
         if self.logs.len() >= MAX_LOGS {
             self.logs.pop_front();
         }

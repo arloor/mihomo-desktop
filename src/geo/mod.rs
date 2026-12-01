@@ -395,7 +395,12 @@ pub fn is_fake_ip(ip: IpAddr) -> bool {
             let o = v4.octets();
             o[0] == 198 && (o[1] == 18 || o[1] == 19)
         }
-        IpAddr::V6(_) => false,
+        IpAddr::V6(v6) => {
+            let s = v6.segments();
+            // Common Fake-IPv6 prefixes: fdfe:dcba:9876::/64 and RFC 5180 2001:2::/48
+            (s[0] == 0xfdfe && s[1] == 0xdcba && s[2] == 0x9876 && s[3] == 0)
+                || (s[0] == 0x2001 && s[1] == 0x0002 && s[2] == 0)
+        }
     }
 }
 
@@ -800,7 +805,10 @@ mod tests {
     fn filters_fake_ip_and_detects_private_ip() {
         assert!(is_fake_ip("198.18.0.1".parse().unwrap()));
         assert!(is_fake_ip("198.19.255.254".parse().unwrap()));
+        assert!(is_fake_ip("fdfe:dcba:9876::1".parse().unwrap()));
+        assert!(is_fake_ip("2001:2::1".parse().unwrap()));
         assert!(!is_fake_ip("8.8.8.8".parse().unwrap()));
+        assert!(!is_fake_ip("fd12:3456::1".parse().unwrap()));
 
         assert!(is_private_ip("127.0.0.1".parse().unwrap()));
         assert!(is_private_ip("192.168.1.10".parse().unwrap()));

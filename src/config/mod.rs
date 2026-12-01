@@ -26,7 +26,6 @@ override-destination: false
 sniff:
   HTTP:
     ports: [80, 8080-8880]
-    override-destination: true
   TLS:
     ports: [443, 8443]
   QUIC:
@@ -36,76 +35,89 @@ skip-domain:
   - "+.push.apple.com"
   - "+.lan"
   - "+.local"
+  - "+.localdomain"
+  - "+.home.arpa"
 "#;
 
 /// Exact default DNS configuration required when user profile omits `dns`.
 pub const DEFAULT_DNS_YAML: &str = r#"enable: true
-default-nameserver:
-  - 223.5.5.5
-  - 119.29.29.29
-  - 223.6.6.6
-  - 2400:3200::1
-enhanced-mode: fake-ip
-fake-ip-filter:
-  - "*.lan"
-  - "*.local"
-  - "*.arpa"
-  - ntp.*.com
-  - time.*.com
-  - +.market.xiaomi.com
-  - localhost.ptlogin2.qq.com
-  - "*.msftncsi.com"
-  - www.msftconnecttest.com
-  # 华为手表借网更新天气
-  - hw.zuimeitianqi.com
-  - weather-drcn.music.hicloud.com
-  - hag-drcn.op.dbankcloud.com
-  - connectivitycheck.platform.hicloud.com
-  - connectivitycheck.cbg-app.huawei.com
-fake-ip-filter-mode: blacklist
-fake-ip-range: 198.18.0.1/16
-respect-rules: true
-nameserver-policy:
-  "geosite:cn,private,apple":
-    - 223.5.5.5
-    - 119.29.29.29
-direct-nameserver:
-  - 223.5.5.5
-  - 119.29.29.29
-direct-nameserver-follow-policy: true
-nameserver:
-  - https://8.8.8.8/dns-query
-  - https://1.1.1.1/dns-query
 ipv6: true
 # listen: :53
+enhanced-mode: fake-ip
+fake-ip-range: 198.18.0.1/16
+fake-ip-range6: fdfe:dcba:9876::1/64
+fake-ip-filter-mode: blacklist
+fake-ip-filter:
+  - "+.lan"
+  - "+.local"
+  - "+.localdomain"
+  - "+.home.arpa"
+  - "*.arpa"
+  - "+.msftconnecttest.com"
+  - "+.msftncsi.com"
+  - "time.*.com"
+  - "time.*.gov"
+  - "time.*.edu.cn"
+  - "time.*.apple.com"
+  - "ntp.*.com"
+  - "+.pool.ntp.org"
+  - "+.ntp.org.cn"
+  - "ntp.ntsc.ac.cn"
+  - "+.stun.*.*"
+  - "+.stun.*.*.*"
+  - "+.stun.*.*.*.*"
+  - "+.stun.*.*.*.*.*"
+  - "localhost.ptlogin2.qq.com"
+  - "localhost.sec.qq.com"
+  - "localhost.work.weixin.qq.com"
+  - "+.market.xiaomi.com"
 prefer-h3: false
-proxy-server-nameserver:
-  - https://1.12.12.12/dns-query
-  - https://223.5.5.5/dns-query
-  - tls://223.5.5.5
+respect-rules: false
 use-hosts: false
 use-system-hosts: true
+default-nameserver:
+  - system
+  - 223.5.5.5
+  - 119.29.29.29
+  - 8.8.8.8
+nameserver:
+  - https://doh.pub/dns-query
+  - https://dns.alidns.com/dns-query
+  - 8.8.8.8
+proxy-server-nameserver:
+  - https://doh.pub/dns-query
+  - https://dns.alidns.com/dns-query
+  - 223.5.5.5
+  - 119.29.29.29
+direct-nameserver:
+  - https://doh.pub/dns-query
+  - https://dns.alidns.com/dns-query
+  - system
+direct-nameserver-follow-policy: false
+nameserver-policy:
+  "+.lan":
+    - system
+  "+.local":
+    - system
+  "+.localdomain":
+    - system
+  "+.home.arpa":
+    - system
+  "*.arpa":
+    - system
 "#;
 
 /// Exact default TUN configuration required when user profile omits `tun`.
-pub const DEFAULT_TUN_YAML: &str = r#"auto-detect-interface: true
+pub const DEFAULT_TUN_YAML: &str = r#"enable: false
+stack: mixed
+device: MihomoDesktop
 auto-route: true
-device: Mihomo
+auto-detect-interface: true
+strict-route: false
 dns-hijack:
   - any:53
   - tcp://any:53
-mtu: 1492
-stack: system
-strict-route: false
-enable: false
-inet4-route-exclude-address:
-  - 192.168.0.0/16
-  - 10.0.0.0/8
-  - 172.16.0.0/12
-  - 127.0.0.0/8
-inet6-route-exclude-address:
-  - fc00::/7
-  - fe80::/10
+mtu: 1500
 "#;
 
 fn indent_yaml_block(block: &str) -> String {
@@ -169,7 +181,7 @@ proxy-groups:
     )
 }
 
-pub const DEFAULT_PROXY_BYPASS: &str = "localhost;127.*;10.*;172.16.*;172.17.*;172.18.*;172.19.*;172.20.*;172.21.*;172.22.*;172.23.*;172.24.*;172.25.*;172.26.*;172.27.*;172.28.*;172.29.*;172.30.*;172.31.*;192.168.*;<local>";
+pub const DEFAULT_PROXY_BYPASS: &str = "localhost;127.*;[::1];10.*;169.254.*;172.16.*;172.17.*;172.18.*;172.19.*;172.20.*;172.21.*;172.22.*;172.23.*;172.24.*;172.25.*;172.26.*;172.27.*;172.28.*;172.29.*;172.30.*;172.31.*;192.168.*;<local>";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
@@ -594,15 +606,35 @@ fn merge_mapping_defaults(map: &mut Mapping, key: &str, defaults_yaml: &str) -> 
     Ok(())
 }
 
+fn has_non_empty_sequence(map: &Mapping, key: &str) -> bool {
+    map.get(Value::String(key.to_string()))
+        .and_then(|v| v.as_sequence())
+        .is_some_and(|seq| !seq.is_empty())
+}
+
+fn is_missing_or_blank_str(map: &Mapping, key: &str) -> bool {
+    match map.get(Value::String(key.to_string())) {
+        None | Some(Value::Null) => true,
+        Some(Value::String(s)) => s.trim().is_empty(),
+        _ => false,
+    }
+}
+
 /// Merges the user's profile YAML into a runtime Mihomo configuration:
 /// - Injects base defaults (`mixed-port` only when `mixed-port`/`port`/`socks-port` are all absent,
 ///   `allow-lan`, `log-level`, `ipv6`, `mode`, `unified-delay`, `geo-auto-update`, `geo-update-interval`)
 ///   when omitted by the user's config.
 /// - Sub-field merges `profile` (`store-selected`, `store-fake-ip`) and `geox-url` without overriding user keys.
 /// - Injects default `sniffer` block only when `sniffer` is absent/null (respects explicit user `sniffer`).
-/// - If `dns` is absent/empty (or `force_default_tun_dns` is true), injects `DEFAULT_DNS_YAML`.
+/// - If `dns` is absent/empty (or `force_default_tun_dns` is true), injects `DEFAULT_DNS_YAML`
+///   and aligns `dns.ipv6` / `fake-ip-range6` with top-level `ipv6`.
 /// - If `tun` is absent/empty (or `force_default_tun_dns` is true), injects `DEFAULT_TUN_YAML`.
-/// - Sets `tun.enable` to `tun_enabled`. When `tun_enabled` is true, guarantees `dns.enable = true`.
+/// - When `tun_enabled` is true:
+///   - Sub-field merges missing essential `tun` defaults (e.g. `stack`, `auto-route`, `dns-hijack`, `mtu`)
+///     so partial subscription stubs like `tun: { enable: false }` work reliably.
+///   - Guarantees `dns.enable = true`. If `dns.nameserver` is missing/empty, sub-field merges
+///     `DEFAULT_DNS_YAML`. Preserves explicit `enhanced-mode: redir-host`; otherwise ensures
+///     `fake-ip`, `fake-ip-range`, and (when IPv6 is enabled) `fake-ip-range6`.
 /// - If `rules` is absent or empty, injects fallback `["MATCH,DIRECT"]`.
 /// - Preserves or injects `external-controller` / `secret` so desktop app retains API access.
 pub fn merge_runtime_config(
@@ -643,6 +675,11 @@ pub fn merge_runtime_config(
     insert_if_missing(map, "geo-auto-update", Value::Bool(true));
     insert_if_missing(map, "geo-update-interval", Value::Number(24u64.into()));
 
+    let top_ipv6 = map
+        .get(Value::String("ipv6".to_string()))
+        .and_then(|v| v.as_bool())
+        .unwrap_or(true);
+
     // Sub-field merge for `profile` and `geox-url`
     merge_mapping_defaults(map, "profile", DEFAULT_PROFILE_YAML)?;
     merge_mapping_defaults(map, "geox-url", DEFAULT_GEOX_URL_YAML)?;
@@ -654,7 +691,7 @@ pub fn merge_runtime_config(
         map.insert(Value::String("sniffer".to_string()), default_sniffer);
     }
 
-    let default_dns: Value = yaml_serde::from_str(DEFAULT_DNS_YAML)
+    let mut default_dns: Value = yaml_serde::from_str(DEFAULT_DNS_YAML)
         .context("解析内置默认 DNS 配置失败")?;
     let default_tun: Value = yaml_serde::from_str(DEFAULT_TUN_YAML)
         .context("解析内置默认 TUN 配置失败")?;
@@ -664,12 +701,21 @@ pub fn merge_runtime_config(
 
     let missing_dns = !has_non_empty_mapping(map, "dns");
     if force_default_tun_dns || missing_dns {
+        if !top_ipv6 {
+            if let Some(dns_map) = default_dns.as_mapping_mut() {
+                dns_map.insert(Value::String("ipv6".to_string()), Value::Bool(false));
+                dns_map.remove(Value::String("fake-ip-range6".to_string()));
+            }
+        }
         map.insert(dns_key.clone(), default_dns);
     }
 
     let missing_tun = !has_non_empty_mapping(map, "tun");
     if force_default_tun_dns || missing_tun {
         map.insert(tun_key.clone(), default_tun);
+    } else if tun_enabled {
+        // Sub-field fill essential TUN defaults for partial stubs (e.g. `tun: { enable: false }`)
+        merge_mapping_defaults(map, "tun", DEFAULT_TUN_YAML)?;
     }
 
     // Set tun.enable to match desired TUN state
@@ -677,10 +723,63 @@ pub fn merge_runtime_config(
         tun_map.insert(Value::String("enable".to_string()), Value::Bool(tun_enabled));
     }
 
-    // Ensure dns.enable = true when TUN is enabled
+    // Ensure DNS is usable when TUN is enabled without clobbering explicit user choices
     if tun_enabled {
+        let needs_dns_defaults = map
+            .get(&dns_key)
+            .and_then(|v| v.as_mapping())
+            .is_none_or(|dns_map| !has_non_empty_sequence(dns_map, "nameserver"));
+        if needs_dns_defaults {
+            let had_explicit_dns_ipv6 = map
+                .get(&dns_key)
+                .and_then(|v| v.as_mapping())
+                .is_some_and(|dns_map| !is_missing_or_null(dns_map, "ipv6"));
+            if let Some(dns_map) = map.get_mut(&dns_key).and_then(|v| v.as_mapping_mut()) {
+                if !has_non_empty_sequence(dns_map, "nameserver") {
+                    dns_map.remove(Value::String("nameserver".to_string()));
+                }
+            }
+            merge_mapping_defaults(map, "dns", DEFAULT_DNS_YAML)?;
+            if !had_explicit_dns_ipv6 && !top_ipv6 {
+                if let Some(dns_map) = map.get_mut(&dns_key).and_then(|v| v.as_mapping_mut()) {
+                    dns_map.insert(Value::String("ipv6".to_string()), Value::Bool(false));
+                    dns_map.remove(Value::String("fake-ip-range6".to_string()));
+                }
+            }
+        }
+
         if let Some(dns_map) = map.get_mut(&dns_key).and_then(|v| v.as_mapping_mut()) {
             dns_map.insert(Value::String("enable".to_string()), Value::Bool(true));
+
+            let is_redir_host = dns_map
+                .get(Value::String("enhanced-mode".to_string()))
+                .and_then(|v| v.as_str())
+                .is_some_and(|m| m.eq_ignore_ascii_case("redir-host"));
+
+            if !is_redir_host {
+                if is_missing_or_blank_str(dns_map, "enhanced-mode") {
+                    dns_map.insert(
+                        Value::String("enhanced-mode".to_string()),
+                        Value::String("fake-ip".to_string()),
+                    );
+                }
+                if is_missing_or_blank_str(dns_map, "fake-ip-range") {
+                    dns_map.insert(
+                        Value::String("fake-ip-range".to_string()),
+                        Value::String("198.18.0.1/16".to_string()),
+                    );
+                }
+                let dns_ipv6 = dns_map
+                    .get(Value::String("ipv6".to_string()))
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(top_ipv6);
+                if dns_ipv6 && is_missing_or_blank_str(dns_map, "fake-ip-range6") {
+                    dns_map.insert(
+                        Value::String("fake-ip-range6".to_string()),
+                        Value::String("fdfe:dcba:9876::1/64".to_string()),
+                    );
+                }
+            }
         }
     }
 
@@ -981,6 +1080,10 @@ mod tests {
         let dns = map.get(Value::String("dns".into())).unwrap().as_mapping().unwrap();
         assert_eq!(dns.get(Value::String("enable".into())).unwrap().as_bool(), Some(true));
         assert_eq!(
+            dns.get(Value::String("respect-rules".into())).unwrap().as_bool(),
+            Some(false)
+        );
+        assert_eq!(
             dns.get(Value::String("enhanced-mode".into())).unwrap().as_str(),
             Some("fake-ip")
         );
@@ -988,20 +1091,42 @@ mod tests {
             dns.get(Value::String("fake-ip-range".into())).unwrap().as_str(),
             Some("198.18.0.1/16")
         );
+        assert_eq!(
+            dns.get(Value::String("fake-ip-range6".into())).unwrap().as_str(),
+            Some("fdfe:dcba:9876::1/64")
+        );
+        let default_ns = dns
+            .get(Value::String("default-nameserver".into()))
+            .unwrap()
+            .as_sequence()
+            .unwrap();
+        assert!(default_ns.iter().any(|v| v.as_str() == Some("system")));
+        let ns = dns
+            .get(Value::String("nameserver".into()))
+            .unwrap()
+            .as_sequence()
+            .unwrap();
+        assert!(ns.iter().any(|v| v.as_str() == Some("https://doh.pub/dns-query")));
         let filters = dns
             .get(Value::String("fake-ip-filter".into()))
             .unwrap()
             .as_sequence()
             .unwrap();
-        assert!(filters.iter().any(|v| v.as_str() == Some("*.lan")));
-        assert!(filters.iter().any(|v| v.as_str() == Some("hw.zuimeitianqi.com")));
+        assert!(filters.iter().any(|v| v.as_str() == Some("+.lan")));
+        assert!(filters.iter().any(|v| v.as_str() == Some("+.msftconnecttest.com")));
+        assert!(filters.iter().any(|v| v.as_str() == Some("+.stun.*.*")));
+        assert!(!filters.iter().any(|v| v.as_str() == Some("hw.zuimeitianqi.com")));
 
         let tun = map.get(Value::String("tun".into())).unwrap().as_mapping().unwrap();
         assert_eq!(tun.get(Value::String("enable".into())).unwrap().as_bool(), Some(true));
-        assert_eq!(tun.get(Value::String("device".into())).unwrap().as_str(), Some("Mihomo"));
-        assert_eq!(tun.get(Value::String("mtu".into())).unwrap().as_u64(), Some(1492));
-        assert_eq!(tun.get(Value::String("stack".into())).unwrap().as_str(), Some("system"));
+        assert_eq!(
+            tun.get(Value::String("device".into())).unwrap().as_str(),
+            Some("MihomoDesktop")
+        );
+        assert_eq!(tun.get(Value::String("mtu".into())).unwrap().as_u64(), Some(1500));
+        assert_eq!(tun.get(Value::String("stack".into())).unwrap().as_str(), Some("mixed"));
         assert_eq!(tun.get(Value::String("strict-route".into())).unwrap().as_bool(), Some(false));
+        assert!(!tun.contains_key(Value::String("inet4-route-exclude-address".into())));
         assert_eq!(
             map.get(Value::String("external-controller".into())).unwrap().as_str(),
             Some("127.0.0.1:9090")
@@ -1130,8 +1255,85 @@ rules:
         assert_eq!(ns[0].as_str(), Some("223.5.5.5"));
 
         let tun = map.get(Value::String("tun".into())).unwrap().as_mapping().unwrap();
-        assert_eq!(tun.get(Value::String("device".into())).unwrap().as_str(), Some("Mihomo"));
+        assert_eq!(
+            tun.get(Value::String("device".into())).unwrap().as_str(),
+            Some("MihomoDesktop")
+        );
+        assert_eq!(tun.get(Value::String("stack".into())).unwrap().as_str(), Some("mixed"));
         assert_eq!(tun.get(Value::String("enable".into())).unwrap().as_bool(), Some(true));
+    }
+
+    #[test]
+    fn fills_partial_tun_and_dns_stubs_when_enabling_tun() {
+        let stub = r#"
+ipv6: false
+dns:
+  enable: false
+  nameserver: []
+tun:
+  enable: false
+  device: StubTun
+"#;
+        let merged =
+            merge_runtime_config(stub, true, false, "127.0.0.1:9090", "", 7890).unwrap();
+        let val: Value = yaml_serde::from_str(&merged).unwrap();
+        let map = val.as_mapping().unwrap();
+
+        let tun = map.get(Value::String("tun".into())).unwrap().as_mapping().unwrap();
+        assert_eq!(tun.get(Value::String("enable".into())).unwrap().as_bool(), Some(true));
+        assert_eq!(tun.get(Value::String("device".into())).unwrap().as_str(), Some("StubTun"));
+        assert_eq!(tun.get(Value::String("stack".into())).unwrap().as_str(), Some("mixed"));
+        assert_eq!(tun.get(Value::String("auto-route".into())).unwrap().as_bool(), Some(true));
+        assert_eq!(
+            tun.get(Value::String("auto-detect-interface".into())).unwrap().as_bool(),
+            Some(true)
+        );
+        assert!(tun.get(Value::String("dns-hijack".into())).unwrap().as_sequence().is_some());
+        assert_eq!(tun.get(Value::String("mtu".into())).unwrap().as_u64(), Some(1500));
+
+        let dns = map.get(Value::String("dns".into())).unwrap().as_mapping().unwrap();
+        assert_eq!(dns.get(Value::String("enable".into())).unwrap().as_bool(), Some(true));
+        assert_eq!(dns.get(Value::String("ipv6".into())).unwrap().as_bool(), Some(false));
+        assert!(!dns.contains_key(Value::String("fake-ip-range6".into())));
+        let ns = dns.get(Value::String("nameserver".into())).unwrap().as_sequence().unwrap();
+        assert!(!ns.is_empty());
+    }
+
+    #[test]
+    fn preserves_explicit_redir_host_when_enabling_tun() {
+        let redir_host = r#"
+dns:
+  enable: false
+  enhanced-mode: redir-host
+  nameserver:
+    - 223.5.5.5
+"#;
+        let merged =
+            merge_runtime_config(redir_host, true, false, "127.0.0.1:9090", "", 7890).unwrap();
+        let val: Value = yaml_serde::from_str(&merged).unwrap();
+        let map = val.as_mapping().unwrap();
+
+        let dns = map.get(Value::String("dns".into())).unwrap().as_mapping().unwrap();
+        assert_eq!(dns.get(Value::String("enable".into())).unwrap().as_bool(), Some(true));
+        assert_eq!(
+            dns.get(Value::String("enhanced-mode".into())).unwrap().as_str(),
+            Some("redir-host")
+        );
+        assert!(!dns.contains_key(Value::String("fake-ip-range".into())));
+        assert!(!dns.contains_key(Value::String("fake-ip-range6".into())));
+    }
+
+    #[test]
+    fn aligns_default_dns_ipv6_with_top_level_ipv6_false() {
+        let v4_only = "ipv6: false\nproxies: []\n";
+        let merged =
+            merge_runtime_config(v4_only, true, false, "127.0.0.1:9090", "", 7890).unwrap();
+        let val: Value = yaml_serde::from_str(&merged).unwrap();
+        let map = val.as_mapping().unwrap();
+
+        let dns = map.get(Value::String("dns".into())).unwrap().as_mapping().unwrap();
+        assert_eq!(dns.get(Value::String("ipv6".into())).unwrap().as_bool(), Some(false));
+        assert!(!dns.contains_key(Value::String("fake-ip-range6".into())));
     }
 
     #[test]
