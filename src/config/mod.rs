@@ -1,3 +1,4 @@
+use crate::system::proxy::SystemProxyBackup;
 use anyhow::{Context, Result};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -197,6 +198,8 @@ pub struct AppSettings {
     pub tun_enabled: bool,
     pub resident_mode: bool,
     pub system_proxy_managed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub system_proxy_backup: Option<SystemProxyBackup>,
     pub force_default_tun_dns: bool,
     pub delay_test_url: String,
     pub delay_test_timeout_ms: u32,
@@ -220,6 +223,7 @@ impl Default for AppSettings {
             tun_enabled: false,
             resident_mode: false,
             system_proxy_managed: false,
+            system_proxy_backup: None,
             force_default_tun_dns: false,
             delay_test_url: "http://www.gstatic.com/generate_204".to_string(),
             delay_test_timeout_ms: 5000,
@@ -1367,5 +1371,24 @@ dns:
     fn default_settings_use_light_mode() {
         let defaults = AppSettings::default();
         assert!(!defaults.dark_mode);
+        assert!(defaults.system_proxy_backup.is_none());
+    }
+
+    #[test]
+    fn settings_roundtrip_preserves_system_proxy_backup_and_keeps_legacy_compat() {
+        let legacy: AppSettings = serde_json::from_str(r#"{"system_proxy_managed": true}"#).unwrap();
+        assert!(legacy.system_proxy_managed);
+        assert!(legacy.system_proxy_backup.is_none());
+
+        let mut s = AppSettings::default();
+        s.system_proxy_managed = true;
+        s.system_proxy_backup = Some(SystemProxyBackup {
+            enabled: true,
+            server: Some("127.0.0.1:7788".into()),
+            bypass: Some("localhost;127.*;<local>".into()),
+        });
+        let json = serde_json::to_string(&s).unwrap();
+        let restored: AppSettings = serde_json::from_str(&json).unwrap();
+        assert_eq!(restored.system_proxy_backup, s.system_proxy_backup);
     }
 }

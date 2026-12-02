@@ -87,7 +87,12 @@ impl MihomoApp {
                 .unwrap_or("请检查代理设置或服务状态")
                 .to_string(),
             SystemProxyTakeoverState::Unmanaged => {
-                format!("端口 127.0.0.1:{}", self.settings.mixed_port)
+                let active_sys = self.system_proxy.server.trim();
+                if self.system_proxy.enabled && !active_sys.is_empty() {
+                    format!("当前系统: {active_sys}")
+                } else {
+                    format!("端口 127.0.0.1:{}", self.settings.mixed_port)
+                }
             }
         };
 

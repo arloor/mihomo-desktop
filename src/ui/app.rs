@@ -10,7 +10,7 @@ use crate::runtime::{LiveTelemetry, spawn_telemetry_workers, tokio_rt};
 use crate::system::{
     autostart,
     core_manager::{self, GitHubAsset, GitHubRelease, LocalCoreVersion},
-    proxy::{self, SystemProxyStatus, SystemProxyTakeoverState},
+    proxy::{self, DisableProxyOutcome, SystemProxyStatus, SystemProxyTakeoverState},
     service::{self, ServiceStatusInfo},
     tray::{self, TrayCommand, TrayController, TrayState},
 };
@@ -1069,43 +1069,91 @@ impl MihomoApp {
     // ---- System Proxy, Resident Mode & Auto-Start ----
 
     pub fn toggle_system_proxy(&mut self, enable: bool) {
-        self.settings.system_proxy_managed = enable;
-        let _ = config::save_settings(&self.settings);
-
         let server = format!("127.0.0.1:{}", self.settings.mixed_port);
-        match proxy::set_system_proxy(enable, &server, &self.settings.proxy_bypass) {
-            Ok(()) => {
-                self.system_proxy = proxy::get_system_proxy().unwrap_or_default();
-                let (state, reason) = self.system_proxy_takeover_state();
-                match state {
-                    SystemProxyTakeoverState::ManagedEffective => {
-                        self.set_notice(false, format!("系统代理已接管并生效 ({server})"));
+        if enable {
+            let bypass = self.settings.proxy_bypass.clone();
+            match proxy::enable_takeover_with(
+                &mut self.settings.system_proxy_managed,
+                &mut self.settings.system_proxy_backup,
+                &server,
+                &bypass,
+                proxy::capture_system_proxy_backup,
+                |srv, byp| proxy::set_system_proxy(true, srv, byp),
+            ) {
+                Ok(()) => {
+                    if let Err(err) = config::save_settings(&self.settings) {
+                        tracing::warn!("保存系统代理接管状态与备份失败: {err}");
                     }
-                    SystemProxyTakeoverState::ManagedIneffective => {
-                        self.set_notice(
-                            true,
-                            format!(
-                                "已设置为接管系统代理，但当前未生效（{}）",
-                                reason.unwrap_or("请检查服务状态")
-                            ),
-                        );
-                    }
-                    SystemProxyTakeoverState::Unmanaged => {
-                        self.set_notice(false, "已取消系统代理接管");
+                    self.system_proxy = proxy::get_system_proxy().unwrap_or_default();
+                    let (state, reason) = self.system_proxy_takeover_state();
+                    match state {
+                        SystemProxyTakeoverState::ManagedEffective => {
+                            self.set_notice(false, format!("系统代理已接管并生效 ({server})"));
+                        }
+                        SystemProxyTakeoverState::ManagedIneffective => {
+                            self.set_notice(
+                                true,
+                                format!(
+                                    "已设置为接管系统代理，但当前未生效（{}）",
+                                    reason.unwrap_or("请检查服务状态")
+                                ),
+                            );
+                        }
+                        SystemProxyTakeoverState::Unmanaged => {
+                            self.set_notice(false, "已取消系统代理接管");
+                        }
                     }
                 }
+                Err(e) => self.set_notice(true, format!("接管系统代理失败: {e}")),
             }
-            Err(e) => self.set_notice(true, format!("切换系统代理失败: {e}")),
+        } else {
+            match proxy::disable_takeover_with(
+                &mut self.settings.system_proxy_managed,
+                &mut self.settings.system_proxy_backup,
+                proxy::restore_system_proxy,
+                || proxy::set_system_proxy(false, "", ""),
+            ) {
+                Ok(outcome) => {
+                    if let Err(err) = config::save_settings(&self.settings) {
+                        tracing::warn!("保存取消接管状态失败: {err}");
+                    }
+                    self.system_proxy = proxy::get_system_proxy().unwrap_or_default();
+                    match outcome {
+                        DisableProxyOutcome::Restored(backup) => {
+                            self.set_notice(
+                                false,
+                                format!(
+                                    "已取消系统代理接管，并恢复之前的系统代理配置（{}）",
+                                    backup.describe()
+                                ),
+                            );
+                        }
+                        DisableProxyOutcome::DisabledWithoutBackup => {
+                            self.set_notice(false, "已取消系统代理接管");
+                        }
+                    }
+                }
+                Err(e) => self.set_notice(true, format!("取消系统代理接管失败: {e}")),
+            }
         }
         self.sync_tray_state();
     }
 
     pub fn reapply_system_proxy(&mut self) {
-        self.settings.system_proxy_managed = true;
-        let _ = config::save_settings(&self.settings);
         let server = format!("127.0.0.1:{}", self.settings.mixed_port);
-        match proxy::set_system_proxy(true, &server, &self.settings.proxy_bypass) {
+        let bypass = self.settings.proxy_bypass.clone();
+        match proxy::enable_takeover_with(
+            &mut self.settings.system_proxy_managed,
+            &mut self.settings.system_proxy_backup,
+            &server,
+            &bypass,
+            proxy::capture_system_proxy_backup,
+            |srv, byp| proxy::set_system_proxy(true, srv, byp),
+        ) {
             Ok(()) => {
+                if let Err(err) = config::save_settings(&self.settings) {
+                    tracing::warn!("保存系统代理接管状态失败: {err}");
+                }
                 self.system_proxy = proxy::get_system_proxy().unwrap_or_default();
                 let (state, reason) = self.system_proxy_takeover_state();
                 if state == SystemProxyTakeoverState::ManagedEffective {
