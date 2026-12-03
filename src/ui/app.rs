@@ -1901,6 +1901,13 @@ impl MihomoApp {
 
         let is_dark = self.settings.dark_mode;
 
+        static APP_LOGO: std::sync::LazyLock<Arc<Image>> = std::sync::LazyLock::new(|| {
+            Arc::new(Image::from_bytes(
+                ImageFormat::Svg,
+                include_bytes!("../../assets/icon.svg").to_vec(),
+            ))
+        });
+
         TitleBar::new().child(
             div()
                 .id("titlebar-toolbar")
@@ -1920,12 +1927,7 @@ impl MihomoApp {
                         .mr_2()
                         .items_center()
                         .gap_2p5()
-                        .child(
-                            Icon::new(IconName::Shield)
-                                .size_4()
-                                .flex_shrink_0()
-                                .text_color(theme.primary),
-                        )
+                        .child(img(Arc::clone(&APP_LOGO)).size_5().flex_shrink_0())
                         .child(
                             div()
                                 .id("titlebar-app-name")

@@ -26,23 +26,23 @@ pub struct TrayState {
     pub main_hwnd: isize,
 }
 
-/// Resolve the badge RGB color for the system tray icon:
-/// - TUN mode active (`tun_enabled && service_running`): Vivid Purple (#A855F7)
-/// - System Proxy ManagedEffective: Emerald Green (#10B981)
-/// - System Proxy ManagedIneffective: Amber Warning (#F59E0B)
-/// - Unmanaged (default): Cool Blue (#3B82F6)
-pub(crate) fn resolve_status_icon_color(
+const TRAY_TUN: &[u8] = include_bytes!("../../assets/tray-tun.png");
+const TRAY_EFFECTIVE: &[u8] = include_bytes!("../../assets/tray-effective.png");
+const TRAY_WARNING: &[u8] = include_bytes!("../../assets/tray-warning.png");
+const TRAY_UNMANAGED: &[u8] = include_bytes!("../../assets/tray-unmanaged.png");
+
+fn status_icon_png(
     proxy_state: SystemProxyTakeoverState,
     tun_enabled: bool,
     service_running: bool,
-) -> (u8, u8, u8) {
+) -> &'static [u8] {
     if tun_enabled && service_running {
-        return (0xA8, 0x55, 0xF7);
+        return TRAY_TUN;
     }
     match proxy_state {
-        SystemProxyTakeoverState::ManagedEffective => (0x10, 0xB9, 0x81),
-        SystemProxyTakeoverState::ManagedIneffective => (0xF5, 0x9E, 0x0B),
-        SystemProxyTakeoverState::Unmanaged => (0x3B, 0x82, 0xF6),
+        SystemProxyTakeoverState::ManagedEffective => TRAY_EFFECTIVE,
+        SystemProxyTakeoverState::ManagedIneffective => TRAY_WARNING,
+        SystemProxyTakeoverState::Unmanaged => TRAY_UNMANAGED,
     }
 }
 
@@ -71,10 +71,7 @@ mod win {
         CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, HWND, LPARAM, LRESULT, POINT,
         WPARAM,
     };
-    use windows_sys::Win32::Graphics::Gdi::{
-        BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CreateBitmap, CreateCompatibleDC, CreateDIBSection,
-        DIB_RGB_COLORS, DeleteDC, DeleteObject, HBITMAP,
-    };
+    use windows_sys::Win32::Graphics::Gdi::{CreateBitmap, DeleteObject, HBITMAP};
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows_sys::Win32::System::Threading::{CreateMutexW, GetCurrentProcessId};
     use windows_sys::Win32::UI::Shell::{
@@ -82,11 +79,11 @@ mod win {
         Shell_NotifyIconW,
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        AppendMenuW, CreateIconIndirect, CreatePopupMenu, CreateWindowExW, DefWindowProcW,
+        AppendMenuW, CreateIconFromResourceEx, CreatePopupMenu, CreateWindowExW, DefWindowProcW,
         DestroyIcon, DestroyMenu, DestroyWindow, DispatchMessageW, EnumWindows, FindWindowW,
         GW_OWNER, GWL_EXSTYLE, GetClassNameW, GetCursorPos, GetMessageW, GetSystemMetrics,
         GetWindow, GetWindowLongW, GetWindowTextW, GetWindowThreadProcessId, HICON, ICON_BIG,
-        ICON_SMALL, ICONINFO, IMAGE_ICON, InsertMenuItemW, IsIconic, IsWindow, LR_DEFAULTCOLOR,
+        ICON_SMALL, IMAGE_ICON, InsertMenuItemW, IsIconic, IsWindow, LR_DEFAULTCOLOR,
         LR_SHARED, LoadImageW, MENUITEMINFOW, MF_CHECKED, MF_SEPARATOR, MF_STRING, MFS_CHECKED,
         MIIM_CHECKMARKS, MIIM_ID, MIIM_STATE, MIIM_STRING, MSG, PostMessageW, PostQuitMessage,
         RegisterClassW, RegisterWindowMessageW, SM_CXICON, SM_CXMENUCHECK, SM_CXSMICON, SM_CYICON,
@@ -706,109 +703,19 @@ mod win {
         }
     }
 
-    /// Generate a crisp 32x32 RGBA tray icon color-coded by TUN and System Proxy state:
-    /// - TUN active (`tun_enabled && service_running`): Vivid Purple (#A855F7)
-    /// - ManagedEffective: Emerald Green (#10B981)
-    /// - ManagedIneffective: Amber Warning (#F59E0B)
-    /// - Unmanaged: Cool Blue (#3B82F6)
     fn create_status_icon(state: &TrayState) -> HICON {
-        const SIZE: i32 = 32;
-        let (r, g, b) = resolve_status_icon_color(
-            state.proxy_state,
-            state.tun_enabled,
-            state.service_running,
-        );
-
+        let png = status_icon_png(state.proxy_state, state.tun_enabled, state.service_running);
         unsafe {
-            let mut bi: BITMAPINFO = std::mem::zeroed();
-            bi.bmiHeader.biSize = std::mem::size_of::<BITMAPINFOHEADER>() as u32;
-            bi.bmiHeader.biWidth = SIZE;
-            bi.bmiHeader.biHeight = -SIZE; // top-down DIB
-            bi.bmiHeader.biPlanes = 1;
-            bi.bmiHeader.biBitCount = 32;
-            bi.bmiHeader.biCompression = BI_RGB;
-
-            let mut bits: *mut core::ffi::c_void = std::ptr::null_mut();
-            let hdc = CreateCompatibleDC(std::ptr::null_mut());
-            let color_bmp: HBITMAP =
-                CreateDIBSection(hdc, &bi, DIB_RGB_COLORS, &mut bits, std::ptr::null_mut(), 0);
-
-            if !color_bmp.is_null() && !bits.is_null() {
-                let pixels = std::slice::from_raw_parts_mut(
-                    bits as *mut u8,
-                    (SIZE * SIZE * 4) as usize,
-                );
-                let cx = 15.5f32;
-                let cy = 15.5f32;
-                for y in 0..SIZE {
-                    for x in 0..SIZE {
-                        let dx = x as f32 - cx;
-                        let dy = y as f32 - cy;
-                        let dist = (dx * dx + dy * dy).sqrt();
-                        let idx = ((y * SIZE + x) * 4) as usize;
-
-                        if dist <= 14.5 {
-                            // Anti-aliased circular badge
-                            let alpha = if dist > 13.5 {
-                                ((14.5 - dist).clamp(0.0, 1.0) * 255.0) as u8
-                            } else {
-                                255u8
-                            };
-
-                            // Crisp white stylized "M" glyph inside the badge
-                            let in_m = is_m_glyph(x, y);
-                            let (pr, pg, pb) = if in_m {
-                                (255u8, 255u8, 255u8)
-                            } else {
-                                (r, g, b)
-                            };
-                            pixels[idx] = pb;
-                            pixels[idx + 1] = pg;
-                            pixels[idx + 2] = pr;
-                            pixels[idx + 3] = alpha;
-                        } else {
-                            pixels[idx] = 0;
-                            pixels[idx + 1] = 0;
-                            pixels[idx + 2] = 0;
-                            pixels[idx + 3] = 0;
-                        }
-                    }
-                }
-            }
-
-            let mask_bmp = CreateBitmap(SIZE, SIZE, 1, 1, std::ptr::null());
-            let ii = ICONINFO {
-                fIcon: 1,
-                xHotspot: 0,
-                yHotspot: 0,
-                hbmMask: mask_bmp,
-                hbmColor: color_bmp,
-            };
-            let hicon = CreateIconIndirect(&ii);
-            DeleteObject(color_bmp as _);
-            DeleteObject(mask_bmp as _);
-            DeleteDC(hdc);
-            hicon
+            CreateIconFromResourceEx(
+                png.as_ptr(),
+                png.len() as u32,
+                1,
+                0x0003_0000,
+                GetSystemMetrics(SM_CXSMICON),
+                GetSystemMetrics(SM_CYSMICON),
+                LR_DEFAULTCOLOR,
+            )
         }
-    }
-
-    fn is_m_glyph(x: i32, y: i32) -> bool {
-        if !(9..=22).contains(&y) || !(8..=23).contains(&x) {
-            return false;
-        }
-        // Left & right vertical pillars of 'M'
-        if (8..=10).contains(&x) || (21..=23).contains(&x) {
-            return true;
-        }
-        // Diagonal V strokes meeting at center (15..16, 17)
-        if y <= 18 {
-            let left_diag = 10 + (y - 9) * 6 / 9;
-            let right_diag = 21 - (y - 9) * 6 / 9;
-            if (x - left_diag).abs() <= 1 || (x - right_diag).abs() <= 1 {
-                return true;
-            }
-        }
-        false
     }
 }
 
@@ -847,40 +754,40 @@ mod tests {
     fn tray_icon_color_reflects_tun_and_proxy_states() {
         // TUN enabled + service running -> Purple (#A855F7) regardless of system proxy state
         assert_eq!(
-            resolve_status_icon_color(SystemProxyTakeoverState::Unmanaged, true, true),
-            (0xA8, 0x55, 0xF7)
+            status_icon_png(SystemProxyTakeoverState::Unmanaged, true, true),
+            TRAY_TUN
         );
         assert_eq!(
-            resolve_status_icon_color(SystemProxyTakeoverState::ManagedEffective, true, true),
-            (0xA8, 0x55, 0xF7)
+            status_icon_png(SystemProxyTakeoverState::ManagedEffective, true, true),
+            TRAY_TUN
         );
         assert_eq!(
-            resolve_status_icon_color(SystemProxyTakeoverState::ManagedIneffective, true, true),
-            (0xA8, 0x55, 0xF7)
+            status_icon_png(SystemProxyTakeoverState::ManagedIneffective, true, true),
+            TRAY_TUN
         );
 
         // TUN enabled but service stopped -> falls back to system proxy color
         assert_eq!(
-            resolve_status_icon_color(SystemProxyTakeoverState::Unmanaged, true, false),
-            (0x3B, 0x82, 0xF6)
+            status_icon_png(SystemProxyTakeoverState::Unmanaged, true, false),
+            TRAY_UNMANAGED
         );
         assert_eq!(
-            resolve_status_icon_color(SystemProxyTakeoverState::ManagedIneffective, true, false),
-            (0xF5, 0x9E, 0x0B)
+            status_icon_png(SystemProxyTakeoverState::ManagedIneffective, true, false),
+            TRAY_WARNING
         );
 
         // TUN disabled -> uses system proxy takeover colors
         assert_eq!(
-            resolve_status_icon_color(SystemProxyTakeoverState::ManagedEffective, false, true),
-            (0x10, 0xB9, 0x81)
+            status_icon_png(SystemProxyTakeoverState::ManagedEffective, false, true),
+            TRAY_EFFECTIVE
         );
         assert_eq!(
-            resolve_status_icon_color(SystemProxyTakeoverState::ManagedIneffective, false, true),
-            (0xF5, 0x9E, 0x0B)
+            status_icon_png(SystemProxyTakeoverState::ManagedIneffective, false, true),
+            TRAY_WARNING
         );
         assert_eq!(
-            resolve_status_icon_color(SystemProxyTakeoverState::Unmanaged, false, true),
-            (0x3B, 0x82, 0xF6)
+            status_icon_png(SystemProxyTakeoverState::Unmanaged, false, true),
+            TRAY_UNMANAGED
         );
     }
 }
