@@ -3,7 +3,9 @@ use crate::system::desktop_update::{self, UpdateState};
 use crate::ui::app::UiEvent;
 use gpui_kit::component::Disableable as _;
 use crate::ui::app::MihomoApp;
-use crate::ui::{ToolsTab, card, pill_badge, section_header, section_title};
+use crate::ui::{
+    ToolsTab, a11y_card, a11y_pill_badge, a11y_status_badge, section_header, section_title,
+};
 
 use gpui_kit::assets::IconName;
 use gpui_kit::base::SelectableText;
@@ -33,6 +35,10 @@ impl MihomoApp {
             // Sub-tab switcher
             .child(
                 div()
+                    .id("tools-tablist")
+                    .accessibility_id("tools-tablist")
+                    .role(Role::Group)
+                    .aria_label("工具功能切换")
                     .h_flex()
                     .gap_1p5()
                     .children(
@@ -43,14 +49,18 @@ impl MihomoApp {
                         ]
                         .into_iter()
                         .map(|(tab, label)| {
-                            let mut b = Button::new(SharedString::from(format!("ttab-{tab:?}")))
+                            let is_active = active_tab == tab;
+                            let tid = SharedString::from(format!("ttab-{tab:?}"));
+                            let mut b = Button::new(tid.clone())
+                                .accessibility_id(tid)
+                                .toggled(is_active)
                                 .small()
                                 .label(label)
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.tools_tab = tab;
                                     cx.notify();
                                 }));
-                            if active_tab == tab {
+                            if is_active {
                                 b = b.primary();
                             }
                             b
@@ -119,6 +129,12 @@ impl MihomoApp {
         let palette =
             LogHighlightPalette::for_mode(self.settings.dark_mode, theme.muted_foreground);
 
+        let count_text = if kw.is_empty() {
+            format!("共 {total_buffered} / {} 条", crate::runtime::MAX_LOGS)
+        } else {
+            format!("匹配 {shown_count} / {total_buffered} 条")
+        };
+
         div()
             .v_flex()
             .flex_1()
@@ -137,22 +153,23 @@ impl MihomoApp {
                             .items_center()
                             .gap_2()
                             .child(
-                                div()
-                                    .w(px(280.))
-                                    .child(Input::new(&self.log_search_input).cleanable(true).small()),
+                                div().w(px(280.)).child(
+                                    Input::new(&self.log_search_input)
+                                        .accessibility_id("log-search-input")
+                                        .aria_label("筛选日志关键字")
+                                        .cleanable(true)
+                                        .small(),
+                                ),
                             )
                             .child(
                                 div()
+                                    .id("log-count-status")
+                                    .accessibility_id("log-count-status")
+                                    .role(Role::Status)
+                                    .aria_label(count_text.clone())
                                     .text_xs()
                                     .text_color(theme.muted_foreground)
-                                    .child(if kw.is_empty() {
-                                        format!(
-                                            "共 {total_buffered} / {} 条",
-                                            crate::runtime::MAX_LOGS
-                                        )
-                                    } else {
-                                        format!("匹配 {shown_count} / {total_buffered} 条")
-                                    }),
+                                    .child(count_text),
                             )
                             .when(!logs.is_empty(), |el| {
                                 let (status_text, status_color) = if paused {
@@ -162,7 +179,16 @@ impl MihomoApp {
                                 } else {
                                     ("· 浏览历史", theme.muted_foreground)
                                 };
-                                el.child(div().text_xs().text_color(status_color).child(status_text))
+                                el.child(
+                                    div()
+                                        .id("log-follow-status")
+                                        .accessibility_id("log-follow-status")
+                                        .role(Role::Status)
+                                        .aria_label(status_text.trim_start_matches("· ").to_string())
+                                        .text_xs()
+                                        .text_color(status_color)
+                                        .child(status_text),
+                                )
                             }),
                     )
                     .child(
@@ -172,19 +198,22 @@ impl MihomoApp {
                             .gap_1p5()
                             .children(["debug", "info", "warning", "error"].into_iter().map(
                                 |lvl| {
-                                    let mut b = Button::new(SharedString::from(format!(
-                                        "loglvl-{lvl}"
-                                    )))
-                                    .xsmall()
-                                    .label(lvl)
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        let mut t = this.telemetry.lock().unwrap();
-                                        let addr = t.controller_addr.clone();
-                                        let sec = t.controller_secret.clone();
-                                        t.reconfigure(addr, sec, lvl.to_string());
-                                        cx.notify();
-                                    }));
-                                    if current_level == lvl {
+                                    let active = current_level == lvl;
+                                    let lid = SharedString::from(format!("loglvl-{lvl}"));
+                                    let mut b = Button::new(lid.clone())
+                                        .accessibility_id(lid)
+                                        .accessibility_label(format!("日志级别 {lvl}"))
+                                        .toggled(active)
+                                        .xsmall()
+                                        .label(lvl)
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            let mut t = this.telemetry.lock().unwrap();
+                                            let addr = t.controller_addr.clone();
+                                            let sec = t.controller_secret.clone();
+                                            t.reconfigure(addr, sec, lvl.to_string());
+                                            cx.notify();
+                                        }));
+                                    if active {
                                         b = b.primary();
                                     }
                                     b
@@ -192,6 +221,8 @@ impl MihomoApp {
                             ))
                             .child(
                                 Button::new("log-copy")
+                                    .accessibility_id("log-copy")
+                                    .accessibility_label("复制当前日志")
                                     .xsmall()
                                     .disabled(shown_count == 0)
                                     .icon(IconName::Copy)
@@ -227,6 +258,8 @@ impl MihomoApp {
                             )
                             .child(
                                 Button::new("log-pause")
+                                    .accessibility_id("log-pause")
+                                    .toggled(paused)
                                     .xsmall()
                                     .icon(if paused {
                                         IconName::Play
@@ -242,6 +275,8 @@ impl MihomoApp {
                             )
                             .child(
                                 Button::new("log-clear")
+                                    .accessibility_id("log-clear")
+                                    .accessibility_label("清空日志")
                                     .xsmall()
                                     .icon(IconName::Trash)
                                     .label("清空")
@@ -254,6 +289,10 @@ impl MihomoApp {
             )
             .child(
                 div()
+                    .id("logs-output-region")
+                    .accessibility_id("logs-output-region")
+                    .role(Role::Log)
+                    .aria_label("实时日志输出")
                     .v_flex()
                     .flex_1()
                     .min_h_0()
@@ -263,18 +302,22 @@ impl MihomoApp {
                     .border_1()
                     .border_color(theme.border)
                     .when(logs.is_empty(), |el| {
+                        let empty_msg = if total_buffered == 0 {
+                            "等待 Mihomo /logs WebSocket 日志流..."
+                        } else {
+                            "当前过滤条件下无匹配日志"
+                        };
                         el.child(
                             div()
+                                .id("logs-empty-status")
+                                .role(Role::Status)
+                                .aria_label(empty_msg)
                                 .px_3()
                                 .font_family(theme.mono_font_family.clone())
                                 .text_sm()
                                 .line_height(px(20.))
                                 .text_color(theme.muted_foreground)
-                                .child(if total_buffered == 0 {
-                                    "等待 Mihomo /logs WebSocket 日志流..."
-                                } else {
-                                    "当前过滤条件下无匹配日志"
-                                }),
+                                .child(empty_msg),
                         )
                     })
                     .when(!logs.is_empty(), |el| {
@@ -296,7 +339,11 @@ impl MihomoApp {
                                         );
                                         let highlights =
                                             highlight_log_line(&formatted, &entry.level, &palette);
+                                        let line_text = formatted.text;
                                         div()
+                                            .id(("log-item", entry.seq))
+                                            .role(Role::ListItem)
+                                            .aria_label(line_text.clone())
                                             .w_full()
                                             .pb_1()
                                             .pr_3()
@@ -308,7 +355,7 @@ impl MihomoApp {
                                             .child(
                                                 SelectableText::new(
                                                     ("log-line", entry.seq),
-                                                    formatted.text,
+                                                    line_text,
                                                 )
                                                 .document_order(ix as u64)
                                                 .highlights(highlights),
@@ -329,6 +376,7 @@ impl MihomoApp {
                                             .shadow_md()
                                             .child(
                                                 Button::new("log-back-to-latest")
+                                                    .accessibility_id("log-back-to-latest")
                                                     .primary()
                                                     .small()
                                                     .rounded(px(999.))
@@ -361,7 +409,7 @@ impl MihomoApp {
             .overflow_y_scrollbar()
             // Management Actions Grid
             .child(
-                card(cx)
+                a11y_card("tools-core-actions-card", "核心操作", cx)
                     .v_flex()
                     .gap_3()
                     .child(section_title("核心操作", cx))
@@ -382,7 +430,9 @@ impl MihomoApp {
                                 ]
                                 .into_iter()
                                 .map(|(key, label, icon)| {
-                                    Button::new(SharedString::from(format!("api-act-{key}")))
+                                    let aid = SharedString::from(format!("api-act-{key}"));
+                                    Button::new(aid.clone())
+                                        .accessibility_id(aid)
                                         .small()
                                         .icon(icon)
                                         .label(label)
@@ -396,7 +446,7 @@ impl MihomoApp {
             )
             // Runtime PATCH /configs switches
             .child(
-                card(cx)
+                a11y_card("tools-runtime-params-card", "运行参数", cx)
                     .v_flex()
                     .gap_3()
                     .child(section_header("运行参数", "修改后立即生效。", cx))
@@ -465,18 +515,29 @@ impl MihomoApp {
                     )
                     .child(
                         div()
+                            .id("find-process-mode-group")
+                            .role(Role::Group)
+                            .aria_label("进程匹配模式")
                             .h_flex()
                             .items_center()
                             .gap_2()
                             .pt_2()
                             .child(
                                 div()
+                                    .id("find-process-mode-label")
+                                    .role(Role::Label)
+                                    .aria_value("进程匹配模式 (find-process-mode):")
                                     .text_size(px(13.))
                                     .text_color(cx.theme().muted_foreground)
                                     .child("进程匹配模式 (find-process-mode):"),
                             )
                             .children(["strict", "always", "off"].into_iter().map(|m| {
-                                let mut b = Button::new(SharedString::from(format!("fpm-{m}")))
+                                let active = cfg.find_process_mode.eq_ignore_ascii_case(m);
+                                let bid = SharedString::from(format!("fpm-{m}"));
+                                let mut b = Button::new(bid.clone())
+                                    .accessibility_id(bid)
+                                    .accessibility_label(format!("进程匹配模式 {m}"))
+                                    .toggled(active)
                                     .xsmall()
                                     .label(m)
                                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -486,7 +547,7 @@ impl MihomoApp {
                                         );
                                         cx.notify();
                                     }));
-                                if cfg.find_process_mode.eq_ignore_ascii_case(m) {
+                                if active {
                                     b = b.primary();
                                 }
                                 b
@@ -494,30 +555,39 @@ impl MihomoApp {
                     )
                     .child(
                         div()
+                            .id("cfg-log-level-group")
+                            .role(Role::Group)
+                            .aria_label("内核日志级别")
                             .h_flex()
                             .items_center()
                             .gap_2()
                             .child(
                                 div()
+                                    .id("cfg-log-level-label")
+                                    .role(Role::Label)
+                                    .aria_value("内核日志级别 (log-level):")
                                     .text_size(px(13.))
                                     .text_color(cx.theme().muted_foreground)
                                     .child("内核日志级别 (log-level):"),
                             )
                             .children(["debug", "info", "warning", "error", "silent"].into_iter().map(
                                 |lvl| {
-                                    let mut b = Button::new(SharedString::from(format!(
-                                        "cfg-lvl-{lvl}"
-                                    )))
-                                    .xsmall()
-                                    .label(lvl)
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.patch_runtime_config(
-                                            "内核日志级别",
-                                            json!({ "log-level": lvl }),
-                                        );
-                                        cx.notify();
-                                    }));
-                                    if cfg.log_level.eq_ignore_ascii_case(lvl) {
+                                    let active = cfg.log_level.eq_ignore_ascii_case(lvl);
+                                    let bid = SharedString::from(format!("cfg-lvl-{lvl}"));
+                                    let mut b = Button::new(bid.clone())
+                                        .accessibility_id(bid)
+                                        .accessibility_label(format!("内核日志级别 {lvl}"))
+                                        .toggled(active)
+                                        .xsmall()
+                                        .label(lvl)
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.patch_runtime_config(
+                                                "内核日志级别",
+                                                json!({ "log-level": lvl }),
+                                            );
+                                            cx.notify();
+                                        }));
+                                    if active {
                                         b = b.primary();
                                     }
                                     b
@@ -535,7 +605,7 @@ impl MihomoApp {
             .min_h_0()
             .gap_3()
             .child(
-                card(cx)
+                a11y_card("tools-dns-query-card", "DNS 查询", cx)
                     .v_flex()
                     .gap_3()
                     .child(section_title("DNS 查询", cx))
@@ -546,21 +616,29 @@ impl MihomoApp {
                             .gap_2()
                             .flex_wrap()
                             .child(
-                                div()
-                                    .flex_1()
-                                    .min_w(px(260.))
-                                    .child(Input::new(&self.dns_domain_input).cleanable(true).small()),
+                                div().flex_1().min_w(px(260.)).child(
+                                    Input::new(&self.dns_domain_input)
+                                        .accessibility_id("dns-domain-input")
+                                        .aria_label("DNS 查询域名")
+                                        .cleanable(true)
+                                        .small(),
+                                ),
                             )
                             .children(["A", "AAAA", "CNAME", "TXT", "MX", "HTTPS"].into_iter().map(
                                 |rt| {
-                                    let mut b = Button::new(SharedString::from(format!("dnst-{rt}")))
+                                    let active = self.dns_record_type == rt;
+                                    let rid = SharedString::from(format!("dnst-{rt}"));
+                                    let mut b = Button::new(rid.clone())
+                                        .accessibility_id(rid)
+                                        .accessibility_label(format!("记录类型 {rt}"))
+                                        .toggled(active)
                                         .xsmall()
                                         .label(rt)
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             this.dns_record_type = rt.to_string();
                                             cx.notify();
                                         }));
-                                    if self.dns_record_type == rt {
+                                    if active {
                                         b = b.primary();
                                     }
                                     b
@@ -568,6 +646,7 @@ impl MihomoApp {
                             ))
                             .child(
                                 Button::new("dns-query-go")
+                                    .accessibility_id("dns-query-go")
                                     .primary()
                                     .small()
                                     .icon(IconName::Search)
@@ -581,8 +660,9 @@ impl MihomoApp {
             )
             .when_some(self.dns_result.clone(), |el, resp| {
                 let answers = resp.answer.unwrap_or_default();
+                let answer_count = answers.len();
                 el.child(
-                    card(cx)
+                    a11y_card("tools-dns-result-card", "DNS 查询结果", cx)
                         .v_flex()
                         .gap_2()
                         .child(
@@ -590,8 +670,18 @@ impl MihomoApp {
                                 .h_flex()
                                 .items_center()
                                 .gap_2()
-                                .child(div().text_sm().font_semibold().child("查询结果"))
-                                .child(pill_badge(
+                                .child(
+                                    div()
+                                        .id("dns-result-title")
+                                        .role(Role::Heading)
+                                        .aria_level(3)
+                                        .aria_label("查询结果")
+                                        .text_sm()
+                                        .font_semibold()
+                                        .child("查询结果"),
+                                )
+                                .child(a11y_status_badge(
+                                    "dns-result-status",
                                     format!("Status: {}", resp.status),
                                     if resp.status == 0 {
                                         theme.success
@@ -599,44 +689,74 @@ impl MihomoApp {
                                         theme.warning
                                     },
                                 ))
-                                .child(pill_badge(
-                                    format!("{} 条记录", answers.len()),
+                                .child(a11y_pill_badge(
+                                    "dns-result-count",
+                                    format!("{answer_count} 条记录"),
                                     theme.info,
                                 )),
                         )
                         .when(answers.is_empty(), |el| {
                             el.child(
                                 div()
+                                    .id("dns-result-empty")
+                                    .role(Role::Status)
+                                    .aria_label("无 Answer 记录返回")
                                     .text_size(px(13.))
                                     .text_color(theme.muted_foreground)
                                     .child("无 Answer 记录返回"),
                             )
                         })
-                        .children(answers.into_iter().enumerate().map(|(index, a)| {
-                            div()
-                                .h_flex()
-                                .items_center()
-                                .justify_between()
-                                .px_3()
-                                .py_1p5()
-                                .rounded_md()
-                                .bg(theme.background.opacity(0.6))
-                                .border_1()
-                                .border_color(theme.border)
-                                .font_family(theme.mono_font_family.clone())
-                                .text_size(theme.mono_font_size)
-                                .line_height(px(20.))
-                                .child(SelectableText::new(
-                                    ("dns-answer-name", index),
-                                    format!("{}  (type={}, TTL={}s)", a.name, a.record_type, a.ttl),
-                                ))
-                                .child(
-                                    div()
-                                        .font_semibold()
-                                        .text_color(theme.primary)
-                                        .child(SelectableText::new(("dns-answer-data", index), a.data)),
-                                )
-                        })),
+                        .when(!answers.is_empty(), |el| {
+                            el.child(
+                                div()
+                                    .id("dns-answers-list")
+                                    .accessibility_id("dns-answers-list")
+                                    .role(Role::List)
+                                    .aria_label(format!("DNS 响应记录，共 {answer_count} 条"))
+                                    .v_flex()
+                                    .gap_2()
+                                    .children(answers.into_iter().enumerate().map(|(index, a)| {
+                                        let row_label = format!(
+                                            "{}，类型 {}，TTL {} 秒，结果 {}",
+                                            a.name, a.record_type, a.ttl, a.data
+                                        );
+                                        div()
+                                            .id(("dns-answer-row", index))
+                                            .role(Role::ListItem)
+                                            .aria_label(row_label)
+                                            .aria_position_in_set(index + 1)
+                                            .aria_size_of_set(answer_count)
+                                            .h_flex()
+                                            .items_center()
+                                            .justify_between()
+                                            .px_3()
+                                            .py_1p5()
+                                            .rounded_md()
+                                            .bg(theme.background.opacity(0.6))
+                                            .border_1()
+                                            .border_color(theme.border)
+                                            .font_family(theme.mono_font_family.clone())
+                                            .text_size(theme.mono_font_size)
+                                            .line_height(px(20.))
+                                            .child(SelectableText::new(
+                                                ("dns-answer-name", index),
+                                                format!(
+                                                    "{}  (type={}, TTL={}s)",
+                                                    a.name, a.record_type, a.ttl
+                                                ),
+                                            ))
+                                            .child(
+                                                div()
+                                                    .font_semibold()
+                                                    .text_color(theme.primary)
+                                                    .child(SelectableText::new(
+                                                        ("dns-answer-data", index),
+                                                        a.data,
+                                                    )),
+                                            )
+                                    })),
+                            )
+                        }),
                 )
             })
     }
@@ -646,6 +766,8 @@ impl MihomoApp {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        let data_dir_text = format!("应用数据目录: {}", config::app_data_dir().display());
+
         div()
             .id("settings-scroll")
             .v_flex()
@@ -664,6 +786,7 @@ impl MihomoApp {
                 };
                 let action = match &self.desktop_update {
                     UpdateState::Ready { .. } => Button::new("start-desktop-update")
+                        .accessibility_id("start-desktop-update")
                         .primary().small().label("开始更新")
                         .on_click(cx.listener(|this, _, _, cx| {
                             if let UpdateState::Ready { installer, .. } = &this.desktop_update {
@@ -674,6 +797,7 @@ impl MihomoApp {
                             }
                         })),
                     _ => Button::new("check-desktop-update")
+                        .accessibility_id("check-desktop-update")
                         .small().label("检查更新")
                         .disabled(matches!(self.desktop_update, UpdateState::Checking | UpdateState::Downloading(_)))
                         .on_click(cx.listener(|this, _, _, cx| {
@@ -689,13 +813,17 @@ impl MihomoApp {
                             cx.notify();
                         })),
                 };
-                card(cx).h_flex().items_center().justify_between().gap_3()
+                a11y_card("settings-update-card", "应用更新", cx)
+                    .h_flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_3()
                     .child(section_header("应用更新", status, cx))
                     .child(action)
             })
             // Windows Service Settings
             .child(
-                card(cx)
+                a11y_card("settings-service-card", "Windows 服务", cx)
                     .v_flex()
                     .gap_3()
                     .child(
@@ -712,6 +840,7 @@ impl MihomoApp {
                                     .gap_1p5()
                                     .child(
                                         Button::new("settings-install-svc")
+                                            .accessibility_id("settings-install-svc")
                                             .primary()
                                             .small()
                                             .icon(IconName::Wrench)
@@ -723,6 +852,7 @@ impl MihomoApp {
                                     )
                                     .child(
                                         Button::new("settings-uninstall-svc")
+                                            .accessibility_id("settings-uninstall-svc")
                                             .danger()
                                             .small()
                                             .icon(IconName::Trash)
@@ -737,7 +867,7 @@ impl MihomoApp {
             )
             // Appearance & Theme Card
             .child(
-                card(cx)
+                a11y_card("settings-theme-card", "主题", cx)
                     .v_flex()
                     .gap_3()
                     .child(section_title("主题", cx))
@@ -757,7 +887,7 @@ impl MihomoApp {
             )
             // Resident Mode Card (controls close-to-tray + auto-start)
             .child(
-                card(cx)
+                a11y_card("settings-resident-card", "常驻模式", cx)
                     .h_flex()
                     .items_center()
                     .justify_between()
@@ -765,6 +895,7 @@ impl MihomoApp {
                     .child(section_header("常驻模式", "登录 Windows 时启动，关闭窗口时收至托盘。", cx))
                     .child(
                         Switch::new("setting-resident-mode")
+                            .accessibility_label("常驻模式开关")
                             .checked(self.settings.resident_mode)
                             .on_change(cx.listener(|this, v, _, cx| {
                                 this.toggle_resident_mode(*v);
@@ -774,15 +905,40 @@ impl MihomoApp {
             )
             // Controller & Proxy Settings
             .child(
-                card(cx)
+                a11y_card("settings-controller-card", "控制器与系统代理", cx)
                     .v_flex()
                     .gap_3()
                     .child(section_title("控制器与系统代理", cx))
-                    .child(labeled_input("外部控制器地址 (external-controller)", &self.setting_controller_addr, cx))
-                    .child(labeled_input("访问密钥 (secret)", &self.setting_controller_secret, cx))
-                    .child(labeled_input("混合代理端口 (mixed-port)", &self.setting_mixed_port, cx))
-                    .child(labeled_input("系统代理绕过列表 (ProxyOverride)", &self.setting_proxy_bypass, cx))
-                    .child(labeled_input("节点测速 URL", &self.setting_test_url, cx)),
+                    .child(labeled_input(
+                        "setting-controller-addr",
+                        "外部控制器地址 (external-controller)",
+                        &self.setting_controller_addr,
+                        cx,
+                    ))
+                    .child(labeled_input(
+                        "setting-controller-secret",
+                        "访问密钥 (secret)",
+                        &self.setting_controller_secret,
+                        cx,
+                    ))
+                    .child(labeled_input(
+                        "setting-mixed-port",
+                        "混合代理端口 (mixed-port)",
+                        &self.setting_mixed_port,
+                        cx,
+                    ))
+                    .child(labeled_input(
+                        "setting-proxy-bypass",
+                        "系统代理绕过列表 (ProxyOverride)",
+                        &self.setting_proxy_bypass,
+                        cx,
+                    ))
+                    .child(labeled_input(
+                        "setting-test-url",
+                        "节点测速 URL",
+                        &self.setting_test_url,
+                        cx,
+                    )),
             )
             // Action Bar
             .child(
@@ -792,12 +948,13 @@ impl MihomoApp {
                     .justify_between()
                     .child(
                         div()
+                            .id("settings-app-data-dir")
+                            .accessibility_id("settings-app-data-dir")
+                            .role(Role::Label)
+                            .aria_value(data_dir_text.clone())
                             .text_size(px(13.))
                             .text_color(cx.theme().muted_foreground)
-                            .child(SelectableText::new(
-                                "app-data-dir",
-                                format!("应用数据目录: {}", config::app_data_dir().display()),
-                            )),
+                            .child(SelectableText::new("app-data-dir", data_dir_text)),
                     )
                     .child(
                         div()
@@ -805,6 +962,7 @@ impl MihomoApp {
                             .gap_2()
                             .child(
                                 Button::new("open-data-dir")
+                                    .accessibility_id("open-data-dir")
                                     .small()
                                     .icon(IconName::FolderOpen)
                                     .label("打开数据目录")
@@ -817,6 +975,7 @@ impl MihomoApp {
                             )
                             .child(
                                 Button::new("save-settings")
+                                    .accessibility_id("save-settings")
                                     .primary()
                                     .small()
                                     .icon(IconName::Save)
@@ -832,6 +991,7 @@ impl MihomoApp {
 }
 
 fn labeled_input(
+    id: &'static str,
     label: &str,
     state: &Entity<gpui_kit::component::input::InputState>,
     cx: &App,
@@ -842,12 +1002,20 @@ fn labeled_input(
         .gap_1()
         .child(
             div()
+                .id(SharedString::from(format!("label-{id}")))
+                .role(Role::Label)
+                .aria_value(label.to_string())
                 .text_sm()
                 .font_medium()
                 .text_color(theme.muted_foreground)
                 .child(label.to_string()),
         )
-        .child(Input::new(state).small())
+        .child(
+            Input::new(state)
+                .accessibility_id(id)
+                .aria_label(label.to_string())
+                .small(),
+        )
 }
 
 #[derive(Clone, Copy)]

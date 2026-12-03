@@ -14,7 +14,7 @@ use crate::system::{
     service::{self, ServiceStatusInfo},
     tray::{self, TrayCommand, TrayController, TrayState},
 };
-use crate::ui::{AppPage, ConnSort, ProvidersTab, ProxySort, ToolsTab, pill_badge};
+use crate::ui::{AppPage, ConnSort, ProvidersTab, ProxySort, ToolsTab, a11y_status_badge};
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -1903,6 +1903,10 @@ impl MihomoApp {
 
         TitleBar::new().child(
             div()
+                .id("titlebar-toolbar")
+                .accessibility_id("titlebar-toolbar")
+                .role(Role::Toolbar)
+                .aria_label("标题栏")
                 .h_flex()
                 .w_full()
                 .items_center()
@@ -1924,24 +1928,38 @@ impl MihomoApp {
                         )
                         .child(
                             div()
+                                .id("titlebar-app-name")
+                                .accessibility_id("titlebar-app-name")
+                                .role(Role::Label)
+                                .aria_value("Mihomo Desktop")
                                 .flex_shrink_0()
                                 .text_sm()
                                 .font_semibold()
                                 .text_color(theme.foreground)
                                 .child("Mihomo Desktop"),
                         )
-                        .child(pill_badge(svc_text, svc_color).flex_shrink_0())
+                        .child(
+                            a11y_status_badge("titlebar-service-status", svc_text, svc_color)
+                                .flex_shrink_0(),
+                        )
                         .when(self.api_online, |el| {
                             let ver = self
                                 .version
                                 .as_ref()
                                 .map(|v| v.version.clone())
                                 .unwrap_or_else(|| "API 已连接".to_string());
-                            el.child(pill_badge(ver, theme.info).flex_shrink_0())
+                            el.child(
+                                a11y_status_badge("titlebar-api-version", ver, theme.info)
+                                    .flex_shrink_0(),
+                            )
                         })
                         .when_some(self.busy_action.clone(), |el, busy| {
                             el.child(
                                 div()
+                                    .id("titlebar-busy-status")
+                                    .accessibility_id("titlebar-busy-status")
+                                    .role(Role::Status)
+                                    .aria_label(busy.clone())
                                     .h_flex()
                                     .min_w_0()
                                     .items_center()
@@ -1985,6 +2003,8 @@ impl MihomoApp {
                         })
                         .child(
                             Button::new("global-refresh")
+                                .accessibility_id("global-refresh")
+                                .accessibility_label("刷新状态")
                                 .ghost()
                                 .xsmall()
                                 .icon(IconName::RefreshCw)
@@ -1996,6 +2016,12 @@ impl MihomoApp {
                         )
                         .child(
                             Button::new("toggle-theme")
+                                .accessibility_id("toggle-theme")
+                                .accessibility_label(if is_dark {
+                                    "切换明亮模式"
+                                } else {
+                                    "切换暗黑模式"
+                                })
                                 .ghost()
                                 .xsmall()
                                 .icon(if is_dark {
@@ -2024,8 +2050,15 @@ impl MihomoApp {
             (t.current_traffic.up, t.current_traffic.down, t.memory.inuse)
         };
         let active_page = self.page;
+        let down_str = format_speed(down);
+        let up_str = format_speed(up);
+        let mem_str = format_bytes(mem_inuse);
 
         div()
+            .id("sidebar")
+            .accessibility_id("sidebar")
+            .role(Role::Navigation)
+            .aria_label("主导航")
             .v_flex()
             .w(px(210.))
             .h_full()
@@ -2037,12 +2070,23 @@ impl MihomoApp {
             .p_3()
             .child(
                 div()
+                    .id("sidebar-nav-list")
+                    .accessibility_id("sidebar-nav-list")
+                    .role(Role::TabList)
+                    .aria_orientation(Orientation::Vertical)
+                    .aria_label("页面导航")
                     .v_flex()
                     .gap_1()
-                    .children(AppPage::ALL.into_iter().map(|p| {
+                    .children(AppPage::ALL.into_iter().enumerate().map(|(idx, p)| {
                         let selected = active_page == p;
                         div()
-                            .id(SharedString::from(format!("nav-{p:?}")))
+                            .id(p.a11y_id())
+                            .accessibility_id(p.a11y_id())
+                            .role(Role::Tab)
+                            .aria_label(p.title())
+                            .aria_selected(selected)
+                            .aria_position_in_set(idx + 1)
+                            .aria_size_of_set(AppPage::ALL.len())
                             .h_flex()
                             .items_center()
                             .gap_2p5()
@@ -2075,6 +2119,10 @@ impl MihomoApp {
             )
             .child(
                 div()
+                    .id("sidebar-telemetry")
+                    .accessibility_id("sidebar-telemetry")
+                    .role(Role::Region)
+                    .aria_label("实时流量与内存")
                     .v_flex()
                     .gap_1p5()
                     .p_2p5()
@@ -2084,6 +2132,10 @@ impl MihomoApp {
                     .border_color(theme.border)
                     .child(
                         div()
+                            .id("sidebar-download-speed")
+                            .accessibility_id("sidebar-download-speed")
+                            .role(Role::Label)
+                            .aria_value(format!("下载速率: {down_str}"))
                             .h_flex()
                             .justify_between()
                             .text_xs()
@@ -2100,11 +2152,15 @@ impl MihomoApp {
                                 div()
                                     .font_semibold()
                                     .text_color(theme.foreground)
-                                    .child(format_speed(down)),
+                                    .child(down_str),
                             ),
                     )
                     .child(
                         div()
+                            .id("sidebar-upload-speed")
+                            .accessibility_id("sidebar-upload-speed")
+                            .role(Role::Label)
+                            .aria_value(format!("上传速率: {up_str}"))
                             .h_flex()
                             .justify_between()
                             .text_xs()
@@ -2121,11 +2177,15 @@ impl MihomoApp {
                                 div()
                                     .font_semibold()
                                     .text_color(theme.foreground)
-                                    .child(format_speed(up)),
+                                    .child(up_str),
                             ),
                     )
                     .child(
                         div()
+                            .id("sidebar-memory-usage")
+                            .accessibility_id("sidebar-memory-usage")
+                            .role(Role::Label)
+                            .aria_value(format!("内存占用: {mem_str}"))
                             .h_flex()
                             .justify_between()
                             .text_xs()
@@ -2140,7 +2200,7 @@ impl MihomoApp {
                             .child(
                                 div()
                                     .text_color(theme.foreground)
-                                    .child(format_bytes(mem_inuse)),
+                                    .child(mem_str),
                             ),
                     ),
             )
@@ -2152,6 +2212,7 @@ impl Render for MihomoApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.flush_pending_notices(window, cx);
 
+        let page_title = self.page.title();
         let page_content: AnyElement = match self.page {
             AppPage::Dashboard => self.render_dashboard_page(window, cx).into_any_element(),
             AppPage::Proxies => self.render_proxies_page(window, cx).into_any_element(),
@@ -2168,6 +2229,10 @@ impl Render for MihomoApp {
         let fg = cx.theme().foreground;
 
         div()
+            .id("mihomo-app-root")
+            .accessibility_id("mihomo-app-root")
+            .role(Role::Group)
+            .aria_label("Mihomo Desktop")
             .track_focus(&self.focus_handle)
             .on_mouse_down(
                 MouseButton::Left,
@@ -2190,6 +2255,10 @@ impl Render for MihomoApp {
                     .child(sidebar)
                     .child(
                         div()
+                            .id("main-content")
+                            .accessibility_id("main-content")
+                            .role(Role::Main)
+                            .aria_label(page_title)
                             .v_flex()
                             .flex_1()
                             .min_w_0()

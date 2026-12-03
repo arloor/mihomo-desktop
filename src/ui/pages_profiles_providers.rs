@@ -1,6 +1,9 @@
 use crate::config::{self, format_bytes};
 use crate::ui::app::MihomoApp;
-use crate::ui::{ProvidersTab, card, delay_color, delay_text, pill_badge, section_header, section_title};
+use crate::ui::{
+    ProvidersTab, a11y_card, card, delay_color, delay_text, pill_badge, section_header,
+    section_title,
+};
 
 use gpui_kit::assets::IconName;
 use gpui_kit::base::SelectableText;
@@ -22,7 +25,12 @@ impl MihomoApp {
 
         // Full-height YAML preview mode: eliminates nested dual scrollbars and gives maximum reading space.
         if let Some((title, line_count)) = self.preview_yaml.clone() {
+            let meta_text = format!("{line_count} 行 · Ctrl+F 搜索 · Esc 返回");
             return div()
+                .id("yaml-preview-view")
+                .accessibility_id("yaml-preview-view")
+                .role(Role::Region)
+                .aria_label(format!("配置预览：{title}"))
                 .v_flex()
                 .size_full()
                 .min_h_0()
@@ -34,7 +42,7 @@ impl MihomoApp {
                     }
                 }))
                 .child(
-                    card(cx)
+                    a11y_card("yaml-preview-toolbar", "配置预览工具栏", cx)
                         .h_flex()
                         .items_center()
                         .justify_between()
@@ -48,6 +56,7 @@ impl MihomoApp {
                                 .gap_2p5()
                                 .child(
                                     Button::new("back-from-yaml-preview")
+                                        .accessibility_id("back-from-yaml-preview")
                                         .small()
                                         .icon(IconName::ArrowLeft)
                                         .label("返回")
@@ -56,12 +65,24 @@ impl MihomoApp {
                                             cx.notify();
                                         })),
                                 )
-                                .child(div().text_sm().font_semibold().child(title))
                                 .child(
                                     div()
+                                        .id("yaml-preview-title")
+                                        .role(Role::Heading)
+                                        .aria_level(2)
+                                        .aria_label(title.clone())
+                                        .text_sm()
+                                        .font_semibold()
+                                        .child(title.clone()),
+                                )
+                                .child(
+                                    div()
+                                        .id("yaml-preview-meta")
+                                        .role(Role::Label)
+                                        .aria_value(meta_text.clone())
                                         .text_xs()
                                         .text_color(theme.muted_foreground)
-                                        .child(format!("{line_count} 行 · Ctrl+F 搜索 · Esc 返回")),
+                                        .child(meta_text),
                                 ),
                         )
                         .child(
@@ -84,6 +105,7 @@ impl MihomoApp {
                                 )
                                 .child(
                                     Button::new("copy-yaml-preview")
+                                        .accessibility_id("copy-yaml-preview")
                                         .small()
                                         .icon(IconName::Copy)
                                         .label("复制全部")
@@ -106,6 +128,7 @@ impl MihomoApp {
                         .w_full()
                         .child(
                             Editor::new(&self.preview_yaml_editor)
+                                .aria_label(format!("YAML 预览：{title}"))
                                 .readonly(true)
                                 .h(relative(1.))
                                 .w_full(),
@@ -115,6 +138,7 @@ impl MihomoApp {
         }
 
         let active_id = self.settings.active_profile_id.clone();
+        let profile_count = self.profiles.profiles.len();
 
         div()
             .id("profiles-scroll")
@@ -125,7 +149,7 @@ impl MihomoApp {
             .overflow_y_scrollbar()
             // Import from URL card
             .child(
-                card(cx)
+                a11y_card("profiles-import-card", "导入配置", cx)
                     .v_flex()
                     .gap_3()
                     .child(section_title("导入配置", cx))
@@ -136,18 +160,26 @@ impl MihomoApp {
                             .items_center()
                             .flex_wrap()
                             .child(
-                                div()
-                                    .w(px(220.))
-                                    .child(Input::new(&self.profile_name_input).cleanable(true).small()),
+                                div().w(px(220.)).child(
+                                    Input::new(&self.profile_name_input)
+                                        .accessibility_id("profile-name-input")
+                                        .aria_label("配置名称")
+                                        .cleanable(true)
+                                        .small(),
+                                ),
                             )
                             .child(
-                                div()
-                                    .flex_1()
-                                    .min_w(px(280.))
-                                    .child(Input::new(&self.profile_url_input).cleanable(true).small()),
+                                div().flex_1().min_w(px(280.)).child(
+                                    Input::new(&self.profile_url_input)
+                                        .accessibility_id("profile-url-input")
+                                        .aria_label("订阅配置 URL")
+                                        .cleanable(true)
+                                        .small(),
+                                ),
                             )
                             .child(
                                 Button::new("import-url-btn")
+                                    .accessibility_id("import-url-btn")
                                     .disabled(self.profile_url_input.read(cx).value().trim().is_empty())
                                     .primary()
                                     .small()
@@ -166,13 +198,17 @@ impl MihomoApp {
                             .items_center()
                             .flex_wrap()
                             .child(
-                                div()
-                                    .flex_1()
-                                    .min_w(px(300.))
-                                    .child(Input::new(&self.local_import_input).cleanable(true).small()),
+                                div().flex_1().min_w(px(300.)).child(
+                                    Input::new(&self.local_import_input)
+                                        .accessibility_id("profile-local-path-input")
+                                        .aria_label("本地 YAML 文件路径")
+                                        .cleanable(true)
+                                        .small(),
+                                ),
                             )
                             .child(
                                 Button::new("import-local-btn")
+                                    .accessibility_id("import-local-btn")
                                     .disabled(self.local_import_input.read(cx).value().trim().is_empty())
                                     .small()
                                     .icon(IconName::FolderOpen)
@@ -184,6 +220,7 @@ impl MihomoApp {
                             )
                             .child(
                                 Button::new("sync-svc-cfg-btn")
+                                    .accessibility_id("sync-svc-cfg-btn")
                                     .small()
                                     .icon(IconName::Copy)
                                     .label("同步当前服务配置")
@@ -196,7 +233,7 @@ impl MihomoApp {
             )
             // Default Merge Policy Card
             .child(
-                card(cx)
+                a11y_card("profiles-default-merge-card", "默认配置", cx)
                     .h_flex()
                     .items_center()
                     .justify_between()
@@ -228,6 +265,7 @@ impl MihomoApp {
                             )
                             .child(
                                 Button::new("view-default-tun-dns")
+                                    .accessibility_id("view-default-tun-dns")
                                     .small()
                                     .icon(IconName::Eye)
                                     .label("查看内置默认配置")
@@ -246,9 +284,13 @@ impl MihomoApp {
             // Profiles List
             .child(
                 div()
+                    .id("profiles-list")
+                    .accessibility_id("profiles-list")
+                    .role(Role::List)
+                    .aria_label(format!("配置列表，共 {profile_count} 项"))
                     .v_flex()
                     .gap_2p5()
-                    .children(self.profiles.profiles.iter().map(|profile| {
+                    .children(self.profiles.profiles.iter().enumerate().map(|(pidx, profile)| {
                         let is_active = active_id.as_deref() == Some(profile.id.as_str());
                         let pid = profile.id.clone();
                         let pid_upd = profile.id.clone();
@@ -259,8 +301,25 @@ impl MihomoApp {
                             .with_timezone(&chrono::Local)
                             .format("%Y-%m-%d %H:%M")
                             .to_string();
+                        let source_text = format!(
+                            "{}  ·  更新于 {}",
+                            profile.url.as_deref().unwrap_or("本地配置文件"),
+                            updated_str
+                        );
+                        let item_label = format!(
+                            "{}{}，{} 节点",
+                            profile.name,
+                            if is_active { "（当前生效）" } else { "" },
+                            profile.node_count
+                        );
 
                         card(cx)
+                            .id(SharedString::from(format!("profile-card-{}", profile.id)))
+                            .role(Role::ListItem)
+                            .aria_label(item_label)
+                            .aria_selected(is_active)
+                            .aria_position_in_set(pidx + 1)
+                            .aria_size_of_set(profile_count)
                             .when(is_active, |el| {
                                 el.border_color(theme.primary)
                                     .bg(theme.primary.opacity(0.08))
@@ -282,6 +341,10 @@ impl MihomoApp {
                                             .flex_wrap()
                                             .child(
                                                 div()
+                                                    .id("profile-title")
+                                                    .role(Role::Heading)
+                                                    .aria_level(3)
+                                                    .aria_label(profile.name.clone())
                                                     .text_base()
                                                     .font_semibold()
                                                     .child(profile.name.clone()),
@@ -326,6 +389,11 @@ impl MihomoApp {
                                                 Button::new(SharedString::from(format!(
                                                     "act-{pid}"
                                                 )))
+                                                .accessibility_label(format!(
+                                                    "{} {}",
+                                                    if is_active { "重新应用" } else { "启用" },
+                                                    profile.name
+                                                ))
                                                 .primary()
                                                 .small()
                                                 .icon(IconName::Check)
@@ -340,6 +408,10 @@ impl MihomoApp {
                                                     Button::new(SharedString::from(format!(
                                                         "upd-{pid_upd}"
                                                     )))
+                                                    .accessibility_label(format!(
+                                                        "更新订阅 {}",
+                                                        profile.name
+                                                    ))
                                                     .small()
                                                     .icon(IconName::RefreshCw)
                                                     .label("更新")
@@ -355,6 +427,10 @@ impl MihomoApp {
                                                 Button::new(SharedString::from(format!(
                                                     "prev-{pid_prev}"
                                                 )))
+                                                .accessibility_label(format!(
+                                                    "预览合并配置 {}",
+                                                    profile.name
+                                                ))
                                                 .small()
                                                 .icon(IconName::Eye)
                                                 .label("预览合并")
@@ -369,6 +445,11 @@ impl MihomoApp {
                                                 Button::new(SharedString::from(format!(
                                                     "del-{pid_del}"
                                                 )))
+                                                .accessibility_label(format!(
+                                                    "删除配置 {}",
+                                                    profile.name
+                                                ))
+                                                .tooltip("删除配置")
                                                 .danger()
                                                 .small()
                                                 .icon(IconName::Trash)
@@ -381,19 +462,19 @@ impl MihomoApp {
                             )
                             .child(
                                 div()
+                                    .id("profile-source-label")
+                                    .role(Role::Label)
+                                    .aria_value(source_text.clone())
                                     .text_size(px(13.))
                                     .text_color(theme.muted_foreground)
                                     .child(SelectableText::new(
                                         SharedString::from(format!("profile-source-{}", profile.id)),
-                                        format!(
-                                            "{}  ·  更新于 {}",
-                                            profile.url.as_deref().unwrap_or("本地配置文件"),
-                                            updated_str
-                                        ),
+                                        source_text,
                                     )),
                             )
                             .when_some(profile.subscription_info.as_ref(), |el, sub| {
                                 let ratio = sub.usage_ratio();
+                                let pct = (ratio as f64) * 100.0;
                                 let expire_txt = sub
                                     .expire
                                     .and_then(|ts| chrono::DateTime::from_timestamp(ts, 0))
@@ -404,6 +485,12 @@ impl MihomoApp {
                                         )
                                     })
                                     .unwrap_or_default();
+                                let usage_line = format!(
+                                    "已用 {} / {}{}",
+                                    format_bytes(sub.used()),
+                                    format_bytes(sub.total),
+                                    expire_txt
+                                );
                                 el.child(
                                     div()
                                         .v_flex()
@@ -411,20 +498,27 @@ impl MihomoApp {
                                         .pt_1()
                                         .child(
                                             div()
+                                                .id("profile-usage-text")
+                                                .role(Role::Label)
+                                                .aria_value(format!("{usage_line} ({pct:.1}%)"))
                                                 .h_flex()
                                                 .justify_between()
                                                 .text_size(px(13.))
                                                 .text_color(theme.muted_foreground)
-                                                .child(format!(
-                                                    "已用 {} / {}{}",
-                                                    format_bytes(sub.used()),
-                                                    format_bytes(sub.total),
-                                                    expire_txt
-                                                ))
-                                                .child(format!("{:.1}%", ratio * 100.0)),
+                                                .child(usage_line.clone())
+                                                .child(format!("{pct:.1}%")),
                                         )
                                         .child(
                                             div()
+                                                .id("profile-usage-progress")
+                                                .role(Role::ProgressIndicator)
+                                                .aria_label(format!(
+                                                    "{} 流量使用进度",
+                                                    profile.name
+                                                ))
+                                                .aria_numeric_value(pct)
+                                                .aria_min_numeric_value(0.0)
+                                                .aria_max_numeric_value(100.0)
                                                 .w_full()
                                                 .h(px(6.))
                                                 .rounded_full()
@@ -490,6 +584,10 @@ impl MihomoApp {
                     .gap_2()
                     .child(
                         div()
+                            .id("providers-tablist")
+                            .accessibility_id("providers-tablist")
+                            .role(Role::Group)
+                            .aria_label("外部资源分类")
                             .h_flex()
                             .gap_1p5()
                             .children(
@@ -509,14 +607,18 @@ impl MihomoApp {
                                 ]
                                 .into_iter()
                                 .map(|(tab, label)| {
-                                    let mut b = Button::new(SharedString::from(format!("ptab-{tab:?}")))
+                                    let is_active = active_tab == tab;
+                                    let tid = SharedString::from(format!("ptab-{tab:?}"));
+                                    let mut b = Button::new(tid.clone())
+                                        .accessibility_id(tid)
+                                        .toggled(is_active)
                                         .small()
                                         .label(label)
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             this.providers_tab = tab;
                                             cx.notify();
                                         }));
-                                    if active_tab == tab {
+                                    if is_active {
                                         b = b.primary();
                                     }
                                     b
@@ -525,6 +627,7 @@ impl MihomoApp {
                     )
                     .child(match active_tab {
                         ProvidersTab::ProxyProviders => Button::new("upd-all-pp")
+                            .accessibility_id("upd-all-pp")
                             .primary()
                             .small()
                             .icon(IconName::RefreshCw)
@@ -535,6 +638,7 @@ impl MihomoApp {
                             }))
                             .into_any_element(),
                         ProvidersTab::RuleProviders => Button::new("upd-all-rp")
+                            .accessibility_id("upd-all-rp")
                             .primary()
                             .small()
                             .icon(IconName::RefreshCw)
@@ -546,7 +650,13 @@ impl MihomoApp {
                             .into_any_element(),
                         ProvidersTab::Rules => div()
                             .w(px(300.))
-                            .child(Input::new(&self.rule_search_input).cleanable(true).small())
+                            .child(
+                                Input::new(&self.rule_search_input)
+                                    .accessibility_id("rule-search-input")
+                                    .aria_label("搜索分流规则")
+                                    .cleanable(true)
+                                    .small(),
+                            )
                             .into_any_element(),
                     }),
             )
@@ -559,283 +669,399 @@ impl MihomoApp {
                     .pr_2()
                     .overflow_y_scrollbar()
                     .child(match active_tab {
-                        ProvidersTab::ProxyProviders => div()
-                            .v_flex()
-                            .gap_3()
-                            .when(proxy_provs.is_empty(), |el| {
-                                el.child(
+                        ProvidersTab::ProxyProviders => {
+                            let pp_count = proxy_provs.len();
+                            div()
+                                .id("proxy-providers-list")
+                                .accessibility_id("proxy-providers-list")
+                                .role(Role::List)
+                                .aria_label(format!("代理集合列表，共 {pp_count} 项"))
+                                .v_flex()
+                                .gap_3()
+                                .when(proxy_provs.is_empty(), |el| {
+                                    let msg = "当前配置未定义外部代理集合 (proxy-providers)";
+                                    el.child(
+                                        card(cx)
+                                            .id("proxy-providers-empty")
+                                            .role(Role::Status)
+                                            .aria_label(msg)
+                                            .text_sm()
+                                            .text_color(theme.muted_foreground)
+                                            .child(msg),
+                                    )
+                                })
+                                .children(proxy_provs.into_iter().enumerate().map(|(idx, pp)| {
+                                    let pname = pp.name.clone();
+                                    let pname_hc = pp.name.clone();
+                                    let can_update = pp.vehicle_type != "Compatible";
+                                    let meta = format!(
+                                        "更新时间: {}{}",
+                                        pp.updated_at.as_deref().unwrap_or("-"),
+                                        pp.subscription_info
+                                            .as_ref()
+                                            .map(|s| format!(
+                                                "  ·  流量: {} / {}",
+                                                format_bytes(s.upload + s.download),
+                                                format_bytes(s.total)
+                                            ))
+                                            .unwrap_or_default()
+                                    );
+                                    let item_label = format!(
+                                        "{}，{}，{} 个节点",
+                                        pp.name,
+                                        pp.vehicle_type,
+                                        pp.proxies.len()
+                                    );
                                     card(cx)
-                                        .text_sm()
-                                        .text_color(theme.muted_foreground)
-                                        .child("当前配置未定义外部代理集合 (proxy-providers)"),
-                                )
-                            })
-                            .children(proxy_provs.into_iter().map(|pp| {
-                                let pname = pp.name.clone();
-                                let pname_hc = pp.name.clone();
-                                let can_update = pp.vehicle_type != "Compatible";
-                                card(cx)
-                                    .v_flex()
-                                    .gap_2p5()
-                                    .child(
-                                        div()
-                                            .h_flex()
-                                            .items_center()
-                                            .justify_between()
-                                            .flex_wrap()
-                                            .gap_2()
-                                            .child(
-                                                div()
-                                                    .h_flex()
-                                                    .items_center()
-                                                    .gap_2()
-                                                    .child(
-                                                        div()
-                                                            .text_base()
-                                                            .font_semibold()
-                                                            .child(SelectableText::new(
-                                                                SharedString::from(format!("pp-name-{}", pp.name)),
-                                                                pp.name.clone(),
-                                                            )),
-                                                    )
-                                                    .child(pill_badge(
-                                                        pp.vehicle_type.clone(),
-                                                        theme.info,
-                                                    ))
-                                                    .child(pill_badge(
-                                                        format!("{} 节点", pp.proxies.len()),
-                                                        theme.primary,
-                                                    )),
-                                            )
-                                            .child(
-                                                div()
-                                                    .h_flex()
-                                                    .gap_1p5()
-                                                    .child(
-                                                        Button::new(SharedString::from(format!(
-                                                            "hc-{pname_hc}"
-                                                        )))
-                                                        .xsmall()
-                                                        .icon(IconName::Activity)
-                                                        .label("健康检查")
-                                                        .on_click(cx.listener(
-                                                            move |this, _, _, cx| {
-                                                                this.healthcheck_proxy_provider(
-                                                                    pname_hc.clone(),
-                                                                );
-                                                                cx.notify();
-                                                            },
+                                        .id(SharedString::from(format!("pp-card-{}", pp.name)))
+                                        .role(Role::ListItem)
+                                        .aria_label(item_label)
+                                        .aria_position_in_set(idx + 1)
+                                        .aria_size_of_set(pp_count)
+                                        .v_flex()
+                                        .gap_2p5()
+                                        .child(
+                                            div()
+                                                .h_flex()
+                                                .items_center()
+                                                .justify_between()
+                                                .flex_wrap()
+                                                .gap_2()
+                                                .child(
+                                                    div()
+                                                        .h_flex()
+                                                        .items_center()
+                                                        .gap_2()
+                                                        .child(
+                                                            div()
+                                                                .id("pp-title")
+                                                                .role(Role::Heading)
+                                                                .aria_level(3)
+                                                                .aria_label(pp.name.clone())
+                                                                .text_base()
+                                                                .font_semibold()
+                                                                .child(SelectableText::new(
+                                                                    SharedString::from(format!("pp-name-{}", pp.name)),
+                                                                    pp.name.clone(),
+                                                                )),
+                                                        )
+                                                        .child(pill_badge(
+                                                            pp.vehicle_type.clone(),
+                                                            theme.info,
+                                                        ))
+                                                        .child(pill_badge(
+                                                            format!("{} 节点", pp.proxies.len()),
+                                                            theme.primary,
                                                         )),
-                                                    )
-                                                    .when(can_update, |el| {
-                                                        el.child(
-                                                            Button::new(SharedString::from(
-                                                                format!("upp-{pname}"),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .h_flex()
+                                                        .gap_1p5()
+                                                        .child(
+                                                            Button::new(SharedString::from(format!(
+                                                                "hc-{pname_hc}"
+                                                            )))
+                                                            .accessibility_label(format!(
+                                                                "健康检查 {}",
+                                                                pp.name
                                                             ))
-                                                            .primary()
                                                             .xsmall()
-                                                            .icon(IconName::RefreshCw)
-                                                            .label("刷新资源")
+                                                            .icon(IconName::Activity)
+                                                            .label("健康检查")
                                                             .on_click(cx.listener(
                                                                 move |this, _, _, cx| {
-                                                                    this.update_proxy_provider(
-                                                                        pname.clone(),
+                                                                    this.healthcheck_proxy_provider(
+                                                                        pname_hc.clone(),
                                                                     );
                                                                     cx.notify();
                                                                 },
                                                             )),
                                                         )
-                                                    }),
-                                            ),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_size(px(13.))
+                                                        .when(can_update, |el| {
+                                                            el.child(
+                                                                Button::new(SharedString::from(
+                                                                    format!("upp-{pname}"),
+                                                                ))
+                                                                .accessibility_label(format!(
+                                                                    "刷新代理集合 {}",
+                                                                    pp.name
+                                                                ))
+                                                                .primary()
+                                                                .xsmall()
+                                                                .icon(IconName::RefreshCw)
+                                                                .label("刷新资源")
+                                                                .on_click(cx.listener(
+                                                                    move |this, _, _, cx| {
+                                                                        this.update_proxy_provider(
+                                                                            pname.clone(),
+                                                                        );
+                                                                        cx.notify();
+                                                                    },
+                                                                )),
+                                                            )
+                                                        }),
+                                                ),
+                                        )
+                                        .child(
+                                            div()
+                                                .id("pp-meta")
+                                                .role(Role::Label)
+                                                .aria_value(meta.clone())
+                                                .text_size(px(13.))
+                                                .text_color(theme.muted_foreground)
+                                                .child(meta),
+                                        )
+                                        .child(
+                                            div()
+                                                .h_flex()
+                                                .flex_wrap()
+                                                .gap_1p5()
+                                                .children(pp.proxies.iter().take(40).map(|n| {
+                                                    let d = n.latest_delay();
+                                                    let dc = delay_color(d, cx);
+                                                    let d_txt = delay_text(d);
+                                                    div()
+                                                        .id(SharedString::from(format!(
+                                                            "pp-chip-{}",
+                                                            n.name
+                                                        )))
+                                                        .role(Role::Label)
+                                                        .aria_value(format!(
+                                                            "{} ({d_txt})",
+                                                            n.name
+                                                        ))
+                                                        .h_flex()
+                                                        .items_center()
+                                                        .gap_1()
+                                                        .px_2()
+                                                        .py(px(2.))
+                                                        .rounded_sm()
+                                                        .bg(theme.background.opacity(0.6))
+                                                        .border_1()
+                                                        .border_color(theme.border)
+                                                        .text_xs()
+                                                        .child(SelectableText::new(
+                                                            SharedString::from(format!("pp-node-{}-{}", pp.name, n.name)),
+                                                            n.name.clone(),
+                                                        ))
+                                                        .child(
+                                                            div()
+                                                                .text_color(dc)
+                                                                .child(d_txt),
+                                                        )
+                                                })),
+                                        )
+                                }))
+                                .into_any_element()
+                        }
+                        ProvidersTab::RuleProviders => {
+                            let rp_count = rule_provs.len();
+                            div()
+                                .id("rule-providers-list")
+                                .accessibility_id("rule-providers-list")
+                                .role(Role::List)
+                                .aria_label(format!("规则集合列表，共 {rp_count} 项"))
+                                .v_flex()
+                                .gap_2()
+                                .when(rule_provs.is_empty(), |el| {
+                                    let msg = "当前配置未定义外部规则集合 (rule-providers)";
+                                    el.child(
+                                        card(cx)
+                                            .id("rule-providers-empty")
+                                            .role(Role::Status)
+                                            .aria_label(msg)
+                                            .text_sm()
                                             .text_color(theme.muted_foreground)
-                                            .child(format!(
-                                                "更新时间: {}{}",
-                                                pp.updated_at.as_deref().unwrap_or("-"),
-                                                pp.subscription_info
-                                                    .as_ref()
-                                                    .map(|s| format!(
-                                                        "  ·  流量: {} / {}",
-                                                        format_bytes(s.upload + s.download),
-                                                        format_bytes(s.total)
-                                                    ))
-                                                    .unwrap_or_default()
-                                            )),
+                                            .child(msg),
                                     )
-                                    .child(
-                                        div()
-                                            .h_flex()
-                                            .flex_wrap()
-                                            .gap_1p5()
-                                            .children(pp.proxies.iter().take(40).map(|n| {
-                                                let d = n.latest_delay();
-                                                let dc = delay_color(d, cx);
+                                })
+                                .children(rule_provs.into_iter().enumerate().map(|(idx, rp)| {
+                                    let rname = rp.name.clone();
+                                    let meta = format!(
+                                        "格式: {}  ·  更新时间: {}",
+                                        if rp.format.is_empty() {
+                                            "yaml"
+                                        } else {
+                                            &rp.format
+                                        },
+                                        rp.updated_at.as_deref().unwrap_or("-")
+                                    );
+                                    let item_label = format!(
+                                        "{}，{}，{}，{} 条规则",
+                                        rp.name, rp.behavior, rp.vehicle_type, rp.rule_count
+                                    );
+                                    card(cx)
+                                        .id(SharedString::from(format!("rp-card-{}", rp.name)))
+                                        .role(Role::ListItem)
+                                        .aria_label(item_label)
+                                        .aria_position_in_set(idx + 1)
+                                        .aria_size_of_set(rp_count)
+                                        .py_3()
+                                        .h_flex()
+                                        .items_center()
+                                        .justify_between()
+                                        .gap_3()
+                                        .child(
+                                            div()
+                                                .v_flex()
+                                                .gap_1()
+                                                .child(
+                                                    div()
+                                                        .h_flex()
+                                                        .items_center()
+                                                        .gap_2()
+                                                        .child(
+                                                            div()
+                                                                .id("rp-title")
+                                                                .role(Role::Heading)
+                                                                .aria_level(3)
+                                                                .aria_label(rp.name.clone())
+                                                                .text_sm()
+                                                                .font_semibold()
+                                                                .child(SelectableText::new(
+                                                                    SharedString::from(format!("rp-name-{}", rp.name)),
+                                                                    rp.name.clone(),
+                                                                )),
+                                                        )
+                                                        .child(pill_badge(
+                                                            rp.behavior.clone(),
+                                                            theme.info,
+                                                        ))
+                                                        .child(pill_badge(
+                                                            rp.vehicle_type.clone(),
+                                                            theme.muted_foreground,
+                                                        ))
+                                                        .child(pill_badge(
+                                                            format!("{} 条规则", rp.rule_count),
+                                                            theme.primary,
+                                                        )),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .id("rp-meta")
+                                                        .role(Role::Label)
+                                                        .aria_value(meta.clone())
+                                                        .text_size(px(13.))
+                                                        .text_color(theme.muted_foreground)
+                                                        .child(meta),
+                                                ),
+                                        )
+                                        .child(
+                                            Button::new(SharedString::from(format!("urp-{rname}")))
+                                                .accessibility_label(format!(
+                                                    "更新规则集合 {}",
+                                                    rp.name
+                                                ))
+                                                .xsmall()
+                                                .icon(IconName::RefreshCw)
+                                                .label("更新")
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    this.update_rule_provider(rname.clone());
+                                                    cx.notify();
+                                                })),
+                                        )
+                                }))
+                                .into_any_element()
+                        }
+                        ProvidersTab::Rules => {
+                            let shown_rules = filtered_rules.len();
+                            let summary = format!(
+                                "共 {} 条规则，当前显示前 {shown_rules} 条匹配结果",
+                                self.rules.len()
+                            );
+                            div()
+                                .v_flex()
+                                .gap_1p5()
+                                .child(
+                                    div()
+                                        .id("rules-summary-status")
+                                        .accessibility_id("rules-summary-status")
+                                        .role(Role::Status)
+                                        .aria_label(summary.clone())
+                                        .text_size(px(13.))
+                                        .text_color(theme.muted_foreground)
+                                        .child(summary),
+                                )
+                                .child(
+                                    div()
+                                        .id("rules-list")
+                                        .accessibility_id("rules-list")
+                                        .role(Role::List)
+                                        .aria_label(format!("分流规则列表，共 {shown_rules} 条"))
+                                        .v_flex()
+                                        .gap_1p5()
+                                        .children(filtered_rules.into_iter().enumerate().map(
+                                            |(pos, (idx, rule))| {
+                                                let payload = if rule.payload.is_empty() {
+                                                    "-".to_string()
+                                                } else {
+                                                    rule.payload.clone()
+                                                };
+                                                let row_label = format!(
+                                                    "第 {} 条，{}，{}，目标 {}",
+                                                    idx + 1,
+                                                    rule.rule_type,
+                                                    payload,
+                                                    rule.proxy
+                                                );
                                                 div()
+                                                    .id(("rule-row", idx))
+                                                    .role(Role::ListItem)
+                                                    .aria_label(row_label)
+                                                    .aria_position_in_set(pos + 1)
+                                                    .aria_size_of_set(shown_rules)
                                                     .h_flex()
                                                     .items_center()
-                                                    .gap_1()
-                                                    .px_2()
-                                                    .py(px(2.))
-                                                    .rounded_sm()
-                                                    .bg(theme.background.opacity(0.6))
+                                                    .justify_between()
+                                                    .gap_3()
+                                                    .px_3()
+                                                    .py_2()
+                                                    .rounded_md()
+                                                    .bg(theme.secondary.opacity(0.35))
                                                     .border_1()
                                                     .border_color(theme.border)
                                                     .text_xs()
-                                                    .child(SelectableText::new(
-                                                        SharedString::from(format!("pp-node-{}-{}", pp.name, n.name)),
-                                                        n.name.clone(),
-                                                    ))
                                                     .child(
                                                         div()
-                                                            .text_color(dc)
-                                                            .child(delay_text(d)),
-                                                    )
-                                            })),
-                                    )
-                            }))
-                            .into_any_element(),
-                        ProvidersTab::RuleProviders => div()
-                            .v_flex()
-                            .gap_2()
-                            .when(rule_provs.is_empty(), |el| {
-                                el.child(
-                                    card(cx)
-                                        .text_sm()
-                                        .text_color(theme.muted_foreground)
-                                        .child("当前配置未定义外部规则集合 (rule-providers)"),
-                                )
-                            })
-                            .children(rule_provs.into_iter().map(|rp| {
-                                let rname = rp.name.clone();
-                                card(cx)
-                                    .py_3()
-                                    .h_flex()
-                                    .items_center()
-                                    .justify_between()
-                                    .gap_3()
-                                    .child(
-                                        div()
-                                            .v_flex()
-                                            .gap_1()
-                                            .child(
-                                                div()
-                                                    .h_flex()
-                                                    .items_center()
-                                                    .gap_2()
-                                                    .child(
-                                                        div()
-                                                            .text_sm()
-                                                            .font_semibold()
-                                                            .child(SelectableText::new(
-                                                                SharedString::from(format!("rp-name-{}", rp.name)),
-                                                                rp.name.clone(),
-                                                            )),
+                                                            .h_flex()
+                                                            .items_center()
+                                                            .gap_2()
+                                                            .min_w_0()
+                                                            .flex_1()
+                                                            .child(
+                                                                div()
+                                                                    .w(px(36.))
+                                                                    .text_color(
+                                                                        theme.muted_foreground,
+                                                                    )
+                                                                    .child(format!("#{}", idx + 1)),
+                                                            )
+                                                            .child(pill_badge(
+                                                                rule.rule_type.clone(),
+                                                                theme.info,
+                                                            ))
+                                                            .child(
+                                                                div()
+                                                                    .flex_1()
+                                                                    .overflow_hidden()
+                                                                    .whitespace_nowrap()
+                                                                    .text_color(theme.foreground)
+                                                                    .child(SelectableText::new(
+                                                                        ("rule-payload", idx),
+                                                                        payload,
+                                                                    )),
+                                                            ),
                                                     )
                                                     .child(pill_badge(
-                                                        rp.behavior.clone(),
-                                                        theme.info,
-                                                    ))
-                                                    .child(pill_badge(
-                                                        rp.vehicle_type.clone(),
-                                                        theme.muted_foreground,
-                                                    ))
-                                                    .child(pill_badge(
-                                                        format!("{} 条规则", rp.rule_count),
+                                                        rule.proxy.clone(),
                                                         theme.primary,
-                                                    )),
-                                            )
-                                            .child(
-                                                div()
-                                                    .text_size(px(13.))
-                                                    .text_color(theme.muted_foreground)
-                                                    .child(format!(
-                                                        "格式: {}  ·  更新时间: {}",
-                                                        if rp.format.is_empty() {
-                                                            "yaml"
-                                                        } else {
-                                                            &rp.format
-                                                        },
-                                                        rp.updated_at.as_deref().unwrap_or("-")
-                                                    )),
-                                            ),
-                                    )
-                                    .child(
-                                        Button::new(SharedString::from(format!("urp-{rname}")))
-                                            .xsmall()
-                                            .icon(IconName::RefreshCw)
-                                            .label("更新")
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                this.update_rule_provider(rname.clone());
-                                                cx.notify();
-                                            })),
-                                    )
-                            }))
-                            .into_any_element(),
-                        ProvidersTab::Rules => div()
-                            .v_flex()
-                            .gap_1p5()
-                            .child(
-                                div()
-                                    .text_size(px(13.))
-                                    .text_color(theme.muted_foreground)
-                                    .child(format!(
-                                        "共 {} 条规则，当前显示前 {} 条匹配结果",
-                                        self.rules.len(),
-                                        filtered_rules.len()
-                                    )),
-                            )
-                            .children(filtered_rules.into_iter().map(|(idx, rule)| {
-                                div()
-                                    .h_flex()
-                                    .items_center()
-                                    .justify_between()
-                                    .gap_3()
-                                    .px_3()
-                                    .py_2()
-                                    .rounded_md()
-                                    .bg(theme.secondary.opacity(0.35))
-                                    .border_1()
-                                    .border_color(theme.border)
-                                    .text_xs()
-                                    .child(
-                                        div()
-                                            .h_flex()
-                                            .items_center()
-                                            .gap_2()
-                                            .min_w_0()
-                                            .flex_1()
-                                            .child(
-                                                div()
-                                                    .w(px(36.))
-                                                    .text_color(theme.muted_foreground)
-                                                    .child(format!("#{}", idx + 1)),
-                                            )
-                                            .child(pill_badge(
-                                                rule.rule_type.clone(),
-                                                theme.info,
-                                            ))
-                                            .child(
-                                                div()
-                                                    .flex_1()
-                                                    .overflow_hidden()
-                                                    .whitespace_nowrap()
-                                                    .text_color(theme.foreground)
-                                                    .child(SelectableText::new(
-                                                        ("rule-payload", idx),
-                                                        if rule.payload.is_empty() {
-                                                            "-".to_string()
-                                                        } else {
-                                                            rule.payload.clone()
-                                                        },
-                                                    )),
-                                            ),
-                                    )
-                                    .child(pill_badge(rule.proxy.clone(), theme.primary))
-                            }))
-                            .into_any_element(),
+                                                    ))
+                                            },
+                                        )),
+                                )
+                                .into_any_element()
+                        }
                     }),
             )
     }

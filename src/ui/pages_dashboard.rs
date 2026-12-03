@@ -7,7 +7,8 @@ use crate::system::service::ServiceState;
 use crate::ui::app::MihomoApp;
 use crate::ui::flags;
 use crate::ui::{
-    AppPage, ProxySort, card, delay_color, delay_text, pill_badge, section_header, section_title,
+    AppPage, ProxySort, a11y_card, a11y_pill_badge, a11y_status_badge, card, delay_color,
+    delay_text, section_header, section_title,
 };
 
 use gpui_kit::assets::IconName;
@@ -136,8 +137,13 @@ impl MihomoApp {
             .pr_2()
             .overflow_y_scrollbar()
             // 1. Windows Service Lifecycle Hero Card
-            .child(
-                card(cx)
+            .child({
+                let svc_title = format!("Windows 服务: {}", self.service_status.service_name);
+                let svc_meta = format!(
+                    "启动类型：{}　控制器：http://{}",
+                    self.service_status.start_type, self.settings.controller_addr
+                );
+                a11y_card("dash-service-card", "Windows 服务状态", cx)
                     .v_flex()
                     .gap_3()
                     .child(
@@ -163,19 +169,23 @@ impl MihomoApp {
                                             )
                                             .child(
                                                 div()
+                                                    .id("dash-service-title")
+                                                    .accessibility_id("dash-service-title")
+                                                    .role(Role::Heading)
+                                                    .aria_level(1)
+                                                    .aria_label(svc_title.clone())
                                                     .text_lg()
                                                     .font_bold()
-                                                    .child(format!(
-                                                        "Windows 服务: {}",
-                                                        self.service_status.service_name
-                                                    )),
+                                                    .child(svc_title),
                                             )
-                                            .child(pill_badge(
+                                            .child(a11y_status_badge(
+                                                "dash-service-state",
                                                 self.service_status.state.label(),
                                                 svc_color,
                                             ))
                                             .when_some(self.service_status.pid, |el, pid| {
-                                                el.child(pill_badge(
+                                                el.child(a11y_pill_badge(
+                                                    "dash-service-pid",
                                                     format!("PID {pid}"),
                                                     theme.muted_foreground,
                                                 ))
@@ -183,13 +193,13 @@ impl MihomoApp {
                                     )
                                     .child(
                                         div()
+                                            .id("dash-service-meta")
+                                            .accessibility_id("dash-service-meta")
+                                            .role(Role::Label)
+                                            .aria_value(svc_meta.clone())
                                             .text_xs()
                                             .text_color(theme.muted_foreground)
-                                            .child(format!(
-                                                "启动类型：{}　控制器：http://{}",
-                                                self.service_status.start_type,
-                                                self.settings.controller_addr
-                                            )),
+                                            .child(svc_meta),
                                     ),
                             )
                             .child(
@@ -200,6 +210,7 @@ impl MihomoApp {
                                     .when(svc_not_installed && !core_missing, |el| {
                                         el.child(
                                             Button::new("svc-install-now")
+                                                .accessibility_id("svc-install-now")
                                                 .primary()
                                                 .small()
                                                 .icon(IconName::Wrench)
@@ -213,6 +224,7 @@ impl MihomoApp {
                                     .when(self.service_status.state == ServiceState::Stopped && !core_missing, |el| {
                                         el.child(
                                             Button::new("svc-start")
+                                                .accessibility_id("svc-start")
                                                 .primary()
                                                 .small()
                                                 .icon(IconName::Play)
@@ -226,6 +238,7 @@ impl MihomoApp {
                                     .when(svc_running || self.service_status.state == ServiceState::Paused, |el| {
                                         el.child(
                                             Button::new("svc-restart")
+                                                .accessibility_id("svc-restart")
                                                 .small()
                                                 .icon(IconName::RotateCw)
                                                 .label("重启服务")
@@ -236,6 +249,7 @@ impl MihomoApp {
                                         )
                                         .child(
                                             Button::new("svc-stop")
+                                                .accessibility_id("svc-stop")
                                                 .danger()
                                                 .small()
                                                 .icon(IconName::Square)
@@ -249,8 +263,19 @@ impl MihomoApp {
                             ),
                     )
                     .when(svc_not_installed || core_missing, |el| {
+                        let notice_text = if svc_not_installed && core_missing {
+                            "请先下载核心，再安装服务。"
+                        } else if svc_not_installed {
+                            "安装服务需要管理员权限。"
+                        } else {
+                            "找不到核心文件 mihomo.exe。"
+                        };
                         el.child(
                             div()
+                                .id("dash-service-info-banner")
+                                .accessibility_id("dash-service-info-banner")
+                                .role(Role::Status)
+                                .aria_label(notice_text)
                                 .h_flex()
                                 .items_center()
                                 .justify_between()
@@ -263,16 +288,11 @@ impl MihomoApp {
                                 .border_color(theme.info.opacity(0.35))
                                 .text_xs()
                                 .text_color(theme.info)
-                                .child(if svc_not_installed && core_missing {
-                                    "请先下载核心，再安装服务。"
-                                } else if svc_not_installed {
-                                    "安装服务需要管理员权限。"
-                                } else {
-                                    "找不到核心文件 mihomo.exe。"
-                                })
+                                .child(notice_text)
                                 .when(core_missing, |inner| {
                                     inner.child(
                                         Button::new("goto-cores-fix")
+                                            .accessibility_id("goto-cores-fix")
                                             .xsmall()
                                             .primary()
                                             .label("前往核心管理")
@@ -289,8 +309,16 @@ impl MihomoApp {
                             .api_error
                             .as_deref()
                             .unwrap_or("无法连接到 Mihomo 外部控制接口");
+                        let warn_text = format!(
+                            "提示：控制器 http://{} 暂未响应（{err}）。请确认服务已启动或在「应用设置」核对地址与密钥。",
+                            self.settings.controller_addr
+                        );
                         el.child(
                             div()
+                                .id("dash-controller-warning")
+                                .accessibility_id("dash-controller-warning")
+                                .role(Role::Status)
+                                .aria_label(warn_text.clone())
                                 .px_3()
                                 .py_2()
                                 .rounded_md()
@@ -299,13 +327,10 @@ impl MihomoApp {
                                 .border_color(theme.warning.opacity(0.35))
                                 .text_xs()
                                 .text_color(theme.warning)
-                                .child(SelectableText::new("controller-error", format!(
-                                    "提示：控制器 http://{} 暂未响应（{err}）。请确认服务已启动或在「应用设置」核对地址与密钥。",
-                                    self.settings.controller_addr
-                                ))),
+                                .child(SelectableText::new("controller-error", warn_text)),
                         )
-                    }),
-            )
+                    })
+            })
             // 2. Quick Toggles Row (3 uniform 2-row cards: System Proxy / TUN Mode / Resident Mode)
             .child(
                 div()
@@ -316,7 +341,7 @@ impl MihomoApp {
                     .gap_3()
                     // System Proxy Card (uniform 2-row layout)
                     .child(
-                        card(cx)
+                        a11y_card("dash-sys-proxy-card", "系统代理", cx)
                             .flex_1()
                             .min_w(px(240.))
                             .v_flex()
@@ -342,18 +367,24 @@ impl MihomoApp {
                                             )
                                             .child(
                                                 div()
+                                                    .id("dash-sys-proxy-title")
+                                                    .role(Role::Heading)
+                                                    .aria_level(2)
+                                                    .aria_label("系统代理")
                                                     .text_sm()
                                                     .font_semibold()
                                                     .whitespace_nowrap()
                                                     .child("系统代理"),
                                             )
-                                            .child(pill_badge(
+                                            .child(a11y_pill_badge(
+                                                "dash-sys-proxy-state",
                                                 proxy_badge_label,
                                                 proxy_state_color,
                                             )),
                                     )
                                     .child(
                                         Switch::new("dash-sys-proxy")
+                                            .accessibility_label("系统代理开关")
                                             .checked(self.settings.system_proxy_managed)
                                             .on_change(cx.listener(|this, checked, _, cx| {
                                                 this.toggle_system_proxy(*checked);
@@ -370,6 +401,9 @@ impl MihomoApp {
                                     .gap_2()
                                     .child(
                                         div()
+                                            .id("dash-sys-proxy-detail")
+                                            .role(Role::Label)
+                                            .aria_value(proxy_sub.clone())
                                             .flex_1()
                                             .min_w_0()
                                             .overflow_hidden()
@@ -392,6 +426,7 @@ impl MihomoApp {
                                         |el| {
                                             el.child(
                                                 Button::new("dash-proxy-reapply")
+                                                    .accessibility_id("dash-proxy-reapply")
                                                     .xsmall()
                                                     .primary()
                                                     .label("重新生效")
@@ -406,7 +441,7 @@ impl MihomoApp {
                     )
                     // TUN Mode Card (uniform 2-row layout)
                     .child(
-                        card(cx)
+                        a11y_card("dash-tun-card", "TUN 模式", cx)
                             .flex_1()
                             .min_w(px(240.))
                             .v_flex()
@@ -432,12 +467,17 @@ impl MihomoApp {
                                             )
                                             .child(
                                                 div()
+                                                    .id("dash-tun-title")
+                                                    .role(Role::Heading)
+                                                    .aria_level(2)
+                                                    .aria_label("TUN 模式")
                                                     .text_sm()
                                                     .font_semibold()
                                                     .whitespace_nowrap()
                                                     .child("TUN 模式"),
                                             )
-                                            .child(pill_badge(
+                                            .child(a11y_pill_badge(
+                                                "dash-tun-state",
                                                 if tun_active { "已启用" } else { "未启用" },
                                                 if tun_active {
                                                     theme.success
@@ -448,6 +488,7 @@ impl MihomoApp {
                                     )
                                     .child(
                                         Switch::new("dash-tun-mode")
+                                            .accessibility_label("TUN 模式开关")
                                             .checked(self.settings.tun_enabled)
                                             .on_change(cx.listener(|this, checked, _, cx| {
                                                 this.toggle_tun_mode(*checked);
@@ -456,12 +497,20 @@ impl MihomoApp {
                                     ),
                             )
                             .when_some(tun_sub, |el, detail| {
-                                el.child(div().text_xs().text_color(theme.muted_foreground).child(detail))
+                                el.child(
+                                    div()
+                                        .id("dash-tun-detail")
+                                        .role(Role::Label)
+                                        .aria_value(detail.clone())
+                                        .text_xs()
+                                        .text_color(theme.muted_foreground)
+                                        .child(detail),
+                                )
                             }),
                     )
                     // Resident Mode Card (uniform 2-row layout; controls close-to-tray + auto-start)
                     .child(
-                        card(cx)
+                        a11y_card("dash-resident-card", "常驻模式", cx)
                             .flex_1()
                             .min_w(px(240.))
                             .v_flex()
@@ -487,6 +536,10 @@ impl MihomoApp {
                                             )
                                             .child(
                                                 div()
+                                                    .id("dash-resident-title")
+                                                    .role(Role::Heading)
+                                                    .aria_level(2)
+                                                    .aria_label("常驻模式")
                                                     .text_sm()
                                                     .font_semibold()
                                                     .whitespace_nowrap()
@@ -495,6 +548,7 @@ impl MihomoApp {
                                     )
                                     .child(
                                         Switch::new("dash-resident-mode")
+                                            .accessibility_label("常驻模式开关")
                                             .checked(self.settings.resident_mode)
                                             .on_change(cx.listener(|this, checked, _, cx| {
                                                 this.toggle_resident_mode(*checked);
@@ -512,7 +566,7 @@ impl MihomoApp {
                     .gap_3()
                     .flex_wrap()
                     .child(
-                        card(cx)
+                        a11y_card("dash-proxy-mode-card", "代理模式", cx)
                             .flex_1()
                             .min_w(px(300.))
                             .v_flex()
@@ -520,6 +574,10 @@ impl MihomoApp {
                             .child(section_title("代理模式", cx))
                             .child(
                                 div()
+                                    .id("dash-proxy-mode-group")
+                                    .accessibility_id("dash-proxy-mode-group")
+                                    .role(Role::Group)
+                                    .aria_label("代理模式选择")
                                     .h_flex()
                                     .gap_2()
                                     .children(
@@ -531,17 +589,18 @@ impl MihomoApp {
                                         .into_iter()
                                         .map(|(mode_key, label, icon)| {
                                             let active = current_mode == mode_key;
-                                            let mut btn = Button::new(SharedString::from(format!(
-                                                "mode-{mode_key}"
-                                            )))
-                                            .small()
-                                            .icon(icon)
-                                            .disabled(!self.api_online)
-                                            .label(label)
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                this.set_proxy_mode(mode_key);
-                                                cx.notify();
-                                            }));
+                                            let id = SharedString::from(format!("mode-{mode_key}"));
+                                            let mut btn = Button::new(id.clone())
+                                                .accessibility_id(id)
+                                                .toggled(active)
+                                                .small()
+                                                .icon(icon)
+                                                .disabled(!self.api_online)
+                                                .label(label)
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    this.set_proxy_mode(mode_key);
+                                                    cx.notify();
+                                                }));
                                             if active {
                                                 btn = btn.primary();
                                             }
@@ -551,7 +610,7 @@ impl MihomoApp {
                             ),
                     )
                     .child(
-                        card(cx)
+                        a11y_card("dash-stats-card", "运行统计", cx)
                             .flex_1()
                             .min_w(px(400.))
                             .v_flex()
@@ -562,16 +621,18 @@ impl MihomoApp {
                                     .h_flex()
                                     .justify_between()
                                     .pt_1()
-                                    .child(stat_cell("活跃连接", format!("{active_conns}"), theme.primary, cx))
-                                    .child(stat_cell("累计下载", format_bytes(total_down), theme.success, cx))
-                                    .child(stat_cell("累计上传", format_bytes(total_up), theme.info, cx))
-                                    .child(stat_cell("核心内存", format_bytes(mem_inuse), theme.warning, cx)),
+                                    .child(stat_cell("stat-active-conns", "活跃连接", format!("{active_conns}"), theme.primary, cx))
+                                    .child(stat_cell("stat-total-down", "累计下载", format_bytes(total_down), theme.success, cx))
+                                    .child(stat_cell("stat-total-up", "累计上传", format_bytes(total_up), theme.info, cx))
+                                    .child(stat_cell("stat-core-mem", "核心内存", format_bytes(mem_inuse), theme.warning, cx)),
                             ),
                     ),
             )
             // 4. Live Traffic Sparkline Card
-            .child(
-                card(cx)
+            .child({
+                let down_speed = format_speed(down);
+                let up_speed = format_speed(up);
+                a11y_card("dash-traffic-card", "实时速率", cx)
                     .v_flex()
                     .gap_3()
                     .child(
@@ -587,26 +648,40 @@ impl MihomoApp {
                                     .text_sm()
                                     .child(
                                         div()
+                                            .id("dash-speed-down")
+                                            .accessibility_id("dash-speed-down")
+                                            .role(Role::Label)
+                                            .aria_value(format!("下载速率: {down_speed}"))
                                             .h_flex()
                                             .items_center()
                                             .gap_1()
                                             .text_color(theme.success)
                                             .font_semibold()
-                                            .child(format!("↓ {}", format_speed(down))),
+                                            .child(format!("↓ {down_speed}")),
                                     )
                                     .child(
                                         div()
+                                            .id("dash-speed-up")
+                                            .accessibility_id("dash-speed-up")
+                                            .role(Role::Label)
+                                            .aria_value(format!("上传速率: {up_speed}"))
                                             .h_flex()
                                             .items_center()
                                             .gap_1()
                                             .text_color(theme.info)
                                             .font_semibold()
-                                            .child(format!("↑ {}", format_speed(up))),
+                                            .child(format!("↑ {up_speed}")),
                                     ),
                             ),
                     )
                     .child(
                         div()
+                            .id("dash-traffic-chart-region")
+                            .accessibility_id("dash-traffic-chart-region")
+                            .role(Role::Image)
+                            .aria_label(format!(
+                                "实时速率折线图，当前下载 {down_speed}，上传 {up_speed}"
+                            ))
                             .h(px(164.))
                             .w_full()
                             .px_3()
@@ -650,11 +725,11 @@ impl MihomoApp {
                                         if idx == 0 { down_color } else { up_color }
                                     }),
                             ),
-                    ),
-            )
+                    )
+            })
             // 5. Active Profile Summary Card
             .child(
-                card(cx)
+                a11y_card("dash-active-profile-card", "当前配置", cx)
                     .h_flex()
                     .items_center()
                     .justify_between()
@@ -676,16 +751,20 @@ impl MihomoApp {
                             .when_some(
                                 active_profile.and_then(|p| p.subscription_info.as_ref()),
                                 |el, sub| {
+                                    let usage = format!(
+                                        "已用流量: {} / {} ({:.1}%)",
+                                        format_bytes(sub.used()),
+                                        format_bytes(sub.total),
+                                        sub.usage_ratio() * 100.0
+                                    );
                                     el.child(
                                         div()
+                                            .id("dash-profile-usage")
+                                            .role(Role::Label)
+                                            .aria_value(usage.clone())
                                             .text_xs()
                                             .text_color(theme.muted_foreground)
-                                            .child(format!(
-                                                "已用流量: {} / {} ({:.1}%)",
-                                                format_bytes(sub.used()),
-                                                format_bytes(sub.total),
-                                                sub.usage_ratio() * 100.0
-                                            )),
+                                            .child(usage),
                                     )
                                 },
                             ),
@@ -696,6 +775,7 @@ impl MihomoApp {
                             .gap_2()
                             .child(
                                 Button::new("goto-proxies")
+                                    .accessibility_id("goto-proxies")
                                     .small()
                                     .icon(IconName::Globe)
                                     .label("切换节点")
@@ -706,6 +786,7 @@ impl MihomoApp {
                             )
                             .child(
                                 Button::new("goto-profiles")
+                                    .accessibility_id("goto-profiles")
                                     .small()
                                     .icon(IconName::FileCode)
                                     .label("管理配置")
@@ -853,9 +934,13 @@ impl MihomoApp {
                     .gap_2p5()
                     .flex_wrap()
                     .child(
-                        div()
-                            .w(px(270.))
-                            .child(Input::new(&self.proxy_search_input).cleanable(true).small()),
+                        div().w(px(270.)).child(
+                            Input::new(&self.proxy_search_input)
+                                .accessibility_id("proxy-search-input")
+                                .aria_label("搜索代理节点")
+                                .cleanable(true)
+                                .small(),
+                        ),
                     )
                     .child(
                         div()
@@ -865,6 +950,11 @@ impl MihomoApp {
                             .child(
                                 // Segmented control track
                                 div()
+                                    .id("proxy-sort-group")
+                                    .accessibility_id("proxy-sort-group")
+                                    .role(Role::TabList)
+                                    .aria_orientation(Orientation::Horizontal)
+                                    .aria_label("节点排序方式")
                                     .h_flex()
                                     .items_center()
                                     .gap(px(2.))
@@ -880,10 +970,18 @@ impl MihomoApp {
                                             (ProxySort::NameAsc, "名称排序"),
                                         ]
                                         .into_iter()
-                                        .map(|(sort, lbl)| {
+                                        .enumerate()
+                                        .map(|(idx, (sort, lbl))| {
                                             let active = self.proxy_sort == sort;
+                                            let sid = SharedString::from(format!("sort-{sort:?}"));
                                             div()
-                                                .id(SharedString::from(format!("sort-{sort:?}")))
+                                                .id(sid.clone())
+                                                .accessibility_id(sid)
+                                                .role(Role::Tab)
+                                                .aria_label(lbl)
+                                                .aria_selected(active)
+                                                .aria_position_in_set(idx + 1)
+                                                .aria_size_of_set(3)
                                                 .px_2p5()
                                                 .py(px(4.))
                                                 .rounded_md()
@@ -913,6 +1011,9 @@ impl MihomoApp {
                             .child(
                                 div()
                                     .id("proxies-refresh")
+                                    .accessibility_id("proxies-refresh")
+                                    .role(Role::Button)
+                                    .aria_label("刷新代理列表")
                                     .h_flex()
                                     .items_center()
                                     .gap_1p5()
@@ -941,16 +1042,20 @@ impl MihomoApp {
                     ),
             )
             // 2. Group Tabs Strip (polished pills with mini flags for active nodes)
-            .child(
+            .child({
+                let group_count = groups.len();
                 div()
                     .id("proxy-group-grid")
+                    .accessibility_id("proxy-group-grid")
+                    .role(Role::TabList)
+                    .aria_label("策略组列表")
                     .grid()
                     .grid_cols(group_cols)
                     .w_full()
                     .max_h(window.viewport_size().height * 0.34)
                     .overflow_y_scroll()
                     .gap_2()
-                    .children(groups.iter().map(|gname| {
+                    .children(groups.iter().enumerate().map(|(gidx, gname)| {
                         let is_sel = active_group_name.as_deref() == Some(gname.as_str());
                         let now_label = self
                             .proxies
@@ -964,9 +1069,19 @@ impl MihomoApp {
                         let now_is_group = now_item.is_some_and(|p| p.is_group());
                         let now_geo = self.resolve_node_geo(&now_label);
                         let gname_owned = gname.clone();
+                        let tab_label = if now_label.is_empty() {
+                            gname.clone()
+                        } else {
+                            format!("{gname}，当前：{now_label}")
+                        };
 
                         div()
                             .id(SharedString::from(format!("grp-tab-{gname}")))
+                            .role(Role::Tab)
+                            .aria_label(tab_label)
+                            .aria_selected(is_sel)
+                            .aria_position_in_set(gidx + 1)
+                            .aria_size_of_set(group_count)
                             .h_flex()
                             .items_center()
                             .gap_2()
@@ -1036,8 +1151,8 @@ impl MihomoApp {
                                         ),
                                 )
                             })
-                    })),
-            )
+                    }))
+            })
             // 3. Active Group Header & Responsive Node Card Grid
             .child(if let Some(group) = active_group {
                 let gname = group.name.clone();
@@ -1051,6 +1166,15 @@ impl MihomoApp {
                 let current_now_geo = self.resolve_node_geo(&current_now);
                 let can_select = gtype == "Selector" || gtype == "URLTest" || gtype == "Fallback";
                 let can_unfix = gtype == "URLTest" || gtype == "Fallback";
+                let node_count = node_names.len();
+                let current_now_display = if current_now.is_empty() {
+                    "-".to_string()
+                } else {
+                    current_now.clone()
+                };
+                let group_summary_text = format!(
+                    "类型：{gtype}，当前节点：{current_now_display}，共 {node_count} 个节点"
+                );
 
                 div()
                     .v_flex()
@@ -1060,6 +1184,10 @@ impl MihomoApp {
                     // Active Group Summary Bar
                     .child(
                         div()
+                            .id("active-group-summary")
+                            .accessibility_id("active-group-summary")
+                            .role(Role::Region)
+                            .aria_label(format!("当前策略组：{gname}"))
                             .h_flex()
                             .items_center()
                             .justify_between()
@@ -1079,6 +1207,10 @@ impl MihomoApp {
                                     .gap_2p5()
                                     .child(
                                         div()
+                                            .id("active-group-title")
+                                            .role(Role::Heading)
+                                            .aria_level(2)
+                                            .aria_label(gname.clone())
                                             .text_base()
                                             .font_bold()
                                             .text_color(theme.foreground)
@@ -1086,61 +1218,67 @@ impl MihomoApp {
                                     )
                                     .child(
                                         div()
-                                            .px_2()
-                                            .py(px(2.))
-                                            .rounded_full()
-                                            .bg(accent.opacity(0.12))
-                                            .border_1()
-                                            .border_color(accent.opacity(0.28))
-                                            .text_sm()
-                                            .font_semibold()
-                                            .text_color(accent)
-                                            .child(gtype.clone()),
-                                    )
-                                    .child(
-                                        div()
-                                            .w(px(1.))
-                                            .h(px(14.))
-                                            .bg(card_border),
-                                    )
-                                    .child(
-                                        div()
+                                            .id("active-group-meta")
+                                            .role(Role::Label)
+                                            .aria_value(group_summary_text)
                                             .h_flex()
                                             .items_center()
-                                            .gap_1p5()
-                                            .text_sm()
+                                            .flex_wrap()
+                                            .gap_2p5()
                                             .child(
                                                 div()
-                                                    .text_color(theme.muted_foreground)
-                                                    .child("当前"),
-                                            )
-                                            .when(!current_now.is_empty(), |el| {
-                                                el.child(render_node_flag_badge(
-                                                    &current_now,
-                                                    current_now_proto,
-                                                    current_now_is_group,
-                                                    current_now_geo,
-                                                    is_dark,
-                                                    cx,
-                                                    true,
-                                                ))
-                                            })
-                                            .child(
-                                                div()
+                                                    .px_2()
+                                                    .py(px(2.))
+                                                    .rounded_full()
+                                                    .bg(accent.opacity(0.12))
+                                                    .border_1()
+                                                    .border_color(accent.opacity(0.28))
+                                                    .text_sm()
                                                     .font_semibold()
-                                                    .text_color(theme.foreground)
-                                                    .child(if current_now.is_empty() {
-                                                        "-".to_string()
-                                                    } else {
-                                                        current_now.clone()
-                                                    }),
+                                                    .text_color(accent)
+                                                    .child(gtype.clone()),
+                                            )
+                                            .child(
+                                                div()
+                                                    .w(px(1.))
+                                                    .h(px(14.))
+                                                    .bg(card_border),
+                                            )
+                                            .child(
+                                                div()
+                                                    .h_flex()
+                                                    .items_center()
+                                                    .gap_1p5()
+                                                    .text_sm()
+                                                    .child(
+                                                        div()
+                                                            .text_color(theme.muted_foreground)
+                                                            .child("当前"),
+                                                    )
+                                                    .when(!current_now.is_empty(), |el| {
+                                                        el.child(render_node_flag_badge(
+                                                            &current_now,
+                                                            current_now_proto,
+                                                            current_now_is_group,
+                                                            current_now_geo,
+                                                            is_dark,
+                                                            cx,
+                                                            true,
+                                                        ))
+                                                    })
+                                                    .child(
+                                                        div()
+                                                            .font_semibold()
+                                                            .text_color(theme.foreground)
+                                                            .child(current_now_display),
+                                                    ),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_sm()
+                                                    .text_color(theme.muted_foreground)
+                                                    .child(format!("·  {node_count} 个节点")),
                                             ),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_sm()
-                                            .text_color(theme.muted_foreground)
-                                            .child(format!("·  {} 个节点", node_names.len())),
                                     ),
                             )
                             .child(
@@ -1153,6 +1291,9 @@ impl MihomoApp {
                                         el.child(
                                             div()
                                                 .id("unfix-group")
+                                                .accessibility_id("unfix-group")
+                                                .role(Role::Button)
+                                                .aria_label("恢复自动选择")
                                                 .px_2p5()
                                                 .py_1()
                                                 .rounded_lg()
@@ -1178,6 +1319,9 @@ impl MihomoApp {
                                         let g_test = gname.clone();
                                         div()
                                             .id("test-group-delay")
+                                            .accessibility_id("test-group-delay")
+                                            .role(Role::Button)
+                                            .aria_label(format!("全组测速：{gname}"))
                                             .h_flex()
                                             .items_center()
                                             .gap_1p5()
@@ -1209,6 +1353,10 @@ impl MihomoApp {
                             .overflow_y_scrollbar()
                             .child(
                                 div()
+                                    .id("proxy-nodes-list")
+                                    .accessibility_id("proxy-nodes-list")
+                                    .role(Role::List)
+                                    .aria_label(format!("{gname} 节点列表，共 {node_count} 个"))
                                     .grid()
                                     .grid_cols(grid_cols)
                                     .gap_3()
@@ -1237,9 +1385,31 @@ impl MihomoApp {
                                         let g_click = gname.clone();
                                         let n_click = node.clone();
                                         let n_test = node.clone();
+                                        let mut node_desc_parts = vec![proto_label.clone()];
+                                        if udp {
+                                            node_desc_parts.push("UDP".to_string());
+                                        }
+                                        if let Some(ref reg) = region_label {
+                                            node_desc_parts.push(reg.clone());
+                                        }
+                                        node_desc_parts.push(d_text.clone());
+                                        if is_current {
+                                            node_desc_parts.push("当前已选".to_string());
+                                        }
+                                        let node_a11y_label =
+                                            format!("{node}，{}", node_desc_parts.join("，"));
 
                                         div()
                                             .id(SharedString::from(format!("node-{i}-{node}")))
+                                            .role(if can_select {
+                                                Role::ListItem
+                                            } else {
+                                                Role::Group
+                                            })
+                                            .aria_label(node_a11y_label)
+                                            .aria_position_in_set(i + 1)
+                                            .aria_size_of_set(node_count)
+                                            .when(can_select, |el| el.aria_selected(is_current))
                                             .relative()
                                             .v_flex()
                                             .justify_between()
@@ -1412,6 +1582,10 @@ impl MihomoApp {
                                                             .id(SharedString::from(format!(
                                                                 "delay-{i}-{node}"
                                                             )))
+                                                            .role(Role::Button)
+                                                            .aria_label(format!(
+                                                                "测速 {node}，当前 {d_text}"
+                                                            ))
                                                             .h_flex()
                                                             .items_center()
                                                             .gap_1()
@@ -1457,14 +1631,19 @@ impl MihomoApp {
                     )
                     .into_any_element()
             } else {
+                let empty_msg = "暂无策略组数据，请确认 Mihomo 服务已运行且外部控制器连接正常。";
                 card(cx)
+                    .id("proxies-empty")
+                    .accessibility_id("proxies-empty")
+                    .role(Role::Status)
+                    .aria_label(empty_msg)
                     .h_flex()
                     .items_center()
                     .justify_center()
                     .h(px(180.))
                     .text_sm()
                     .text_color(theme.muted_foreground)
-                    .child("暂无策略组数据，请确认 Mihomo 服务已运行且外部控制器连接正常。")
+                    .child(empty_msg)
                     .into_any_element()
             })
     }
@@ -1646,9 +1825,13 @@ fn render_node_flag_badge(
         .into_any_element()
 }
 
-fn stat_cell(label: &str, value: String, color: Hsla, cx: &App) -> Div {
+fn stat_cell(id: &'static str, label: &str, value: String, color: Hsla, cx: &App) -> Stateful<Div> {
     let theme = cx.theme();
     div()
+        .id(id)
+        .accessibility_id(id)
+        .role(Role::Label)
+        .aria_value(format!("{label}: {value}"))
         .v_flex()
         .gap_0p5()
         .child(

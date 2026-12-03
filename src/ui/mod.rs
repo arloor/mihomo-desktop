@@ -37,6 +37,19 @@ impl AppPage {
         }
     }
 
+    pub fn a11y_id(self) -> &'static str {
+        match self {
+            Self::Dashboard => "nav-dashboard",
+            Self::Proxies => "nav-proxies",
+            Self::Profiles => "nav-profiles",
+            Self::Providers => "nav-providers",
+            Self::Connections => "nav-connections",
+            Self::Cores => "nav-cores",
+            Self::Tools => "nav-tools",
+            Self::Settings => "nav-settings",
+        }
+    }
+
     pub fn icon(self) -> gpui_kit::assets::IconName {
         use gpui_kit::assets::IconName;
         match self {
@@ -102,6 +115,19 @@ pub fn card(cx: &App) -> Div {
         .p_4()
 }
 
+/// Accessible card landmark region with stable element & automation ID.
+pub fn a11y_card(
+    id: &'static str,
+    label: impl Into<SharedString>,
+    cx: &App,
+) -> Stateful<Div> {
+    card(cx)
+        .id(id)
+        .accessibility_id(id)
+        .role(Role::Region)
+        .aria_label(label)
+}
+
 /// Reusable compact pill badge.
 pub fn pill_badge(text: impl Into<SharedString>, color: Hsla) -> Div {
     div()
@@ -115,6 +141,33 @@ pub fn pill_badge(text: impl Into<SharedString>, color: Hsla) -> Div {
         .font_semibold()
         .text_color(color)
         .child(text.into())
+}
+
+/// Accessible pill badge exposed as a static text label in the accessibility tree.
+pub fn a11y_pill_badge(
+    id: impl Into<ElementId>,
+    text: impl Into<SharedString>,
+    color: Hsla,
+) -> Stateful<Div> {
+    let text = text.into();
+    pill_badge(text.clone(), color)
+        .id(id)
+        .role(Role::Label)
+        .aria_value(text)
+}
+
+/// Accessible status pill badge exposed as `Role::Status` with an automation ID.
+pub fn a11y_status_badge(
+    id: &'static str,
+    text: impl Into<SharedString>,
+    color: Hsla,
+) -> Stateful<Div> {
+    let text = text.into();
+    pill_badge(text.clone(), color)
+        .id(id)
+        .accessibility_id(id)
+        .role(Role::Status)
+        .aria_label(text)
 }
 
 /// Color-coded latency badge helper.
@@ -137,27 +190,40 @@ pub fn delay_text(delay: Option<u32>) -> String {
     }
 }
 
-pub fn section_title(title: impl Into<SharedString>, cx: &App) -> Div {
+pub fn section_title(title: impl Into<SharedString>, cx: &App) -> Stateful<Div> {
+    let title = title.into();
     div()
+        .id(SharedString::from(format!("heading-{title}")))
+        .role(Role::Heading)
+        .aria_level(2)
+        .aria_label(title.clone())
         .text_base()
         .font_semibold()
         .text_color(cx.theme().foreground)
-        .child(title.into())
+        .child(title)
 }
 
 /// Section header with title and optional subtitle.
-pub fn section_header(title: impl Into<SharedString>, subtitle: impl Into<SharedString>, cx: &App) -> Div {
+pub fn section_header(
+    title: impl Into<SharedString>,
+    subtitle: impl Into<SharedString>,
+    cx: &App,
+) -> Div {
     let theme = cx.theme();
     let title = title.into();
+    let subtitle = subtitle.into();
     div()
         .v_flex()
         .gap_1()
         .child(section_title(title.clone(), cx))
         .child(
             div()
+                .id(SharedString::from(format!("subtitle-{title}")))
+                .role(Role::Label)
+                .aria_value(subtitle.clone())
                 .text_sm()
                 .line_height(px(21.))
                 .text_color(theme.muted_foreground)
-                .child(SelectableText::new(title, subtitle.into())),
+                .child(SelectableText::new(title, subtitle)),
         )
 }
