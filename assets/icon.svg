@@ -1,17 +1,16 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 128 128">
-  <title>Mihomo Desktop</title>
+  <title>Mihomo Desktop · Glider</title>
   <defs>
-    <linearGradient id="tile" x2="0.8" y2="1">
-      <stop stop-color="#203E49"/>
-      <stop offset="1" stop-color="#101D2C"/>
-    </linearGradient>
-    <linearGradient id="fur" x2="0.65" y2="1">
-      <stop stop-color="#C2FFE4"/>
-      <stop offset="1" stop-color="#48DBC3"/>
+    <linearGradient id="enamel" x1="0" y1="0" x2="0.8" y2="1">
+      <stop stop-color="#FF7948"/>
+      <stop offset=".58" stop-color="#EB4C31"/>
+      <stop offset="1" stop-color="#BE3235"/>
     </linearGradient>
   </defs>
-  <rect x="3" y="3" width="122" height="122" rx="30" fill="url(#tile)" stroke="#44616B" stroke-width="1.5"/>
-  <path d="M25 63 26 31Q26 25 31 28L52 42Q64 39 76 42L97 28Q102 25 102 31L103 63Q108 76 99 88Q89 101 64 102Q39 101 29 88Q20 76 25 63Z" fill="url(#fur)"/>
-  <path d="m32 37 12 9-12 5Zm64 0v14l-12-5Z" fill="#389F98"/>
-  <path d="M44 58 57 69 44 80M70 79H84" fill="none" stroke="#13373F" stroke-width="8" stroke-linecap="round" stroke-linejoin="round"/>
+  <rect x="3" y="3" width="122" height="122" rx="30" fill="url(#enamel)"/>
+  <rect x="4" y="4" width="120" height="120" rx="29" fill="none" stroke="#FFF0BD" stroke-opacity=".28"/>
+  <path d="M18 64 102 28Q105 27 104 31L83 98Q82 101 79 99L59 85 48 96 44 75Z" fill="#722C37" opacity=".24" transform="translate(0 3)"/>
+  <path d="m44 75 4 21 22-23 31-43Z" fill="#84363A"/>
+  <path d="m48 96 9-25 46-42-41 55Z" fill="#FFC29A"/>
+  <path d="M18 64 102 28Q105 27 104 31L83 98Q82 101 79 99L55 81 94 38 44 75Z" fill="#FFF4D6"/>
 </svg>

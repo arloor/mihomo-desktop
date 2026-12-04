@@ -207,8 +207,35 @@ fn main() {
     let ico_bytes = fs::read(&ico_path)
         .unwrap_or_else(|e| panic!("failed to read {}: {e}", ico_path.display()));
 
-    let res_bytes = build_win32_icon_res(&ico_bytes)
+    let mut res_bytes = build_win32_icon_res(&ico_bytes)
         .unwrap_or_else(|e| panic!("invalid ICO file {}: {e}", ico_path.display()));
+
+    // Group 1 is the launcher logo. Explorer can resolve the four status groups
+    // directly from the installed EXE via System.AppUserModel.RelaunchIconResource.
+    for (id, name) in [(2u16, "unmanaged"), (3, "effective"), (4, "warning"), (5, "tun")] {
+        let path = format!("assets/tray-{name}.png");
+        println!("cargo:rerun-if-changed={path}");
+        let png = fs::read(manifest_dir.join(path)).expect("read tray PNG");
+        let width = u32::from_be_bytes(png[16..20].try_into().unwrap());
+        let height = u32::from_be_bytes(png[20..24].try_into().unwrap());
+        assert!((1..=256).contains(&width) && (1..=256).contains(&height));
+        let image_id = u16::from_le_bytes([ico_bytes[4], ico_bytes[5]]) + id;
+        let mut group = vec![0, 0, 1, 0, 1, 0, width as u8, height as u8, 0, 0, 1, 0, 32, 0];
+        group.extend_from_slice(&(png.len() as u32).to_le_bytes());
+        group.extend_from_slice(&image_id.to_le_bytes());
+        write_resource_entry(&mut res_bytes, 3, image_id, &png, 0x0409);
+        write_resource_entry(&mut res_bytes, 14, id, &group, 0x0409);
+    }
+
+    // String ID 16 is the first entry in RT_STRING block 2. Explorer uses
+    // this indirect string as the display name when pinning the application.
+    let name: Vec<u16> = "Mihomo Desktop".encode_utf16().collect();
+    let mut strings = (name.len() as u16).to_le_bytes().to_vec();
+    for ch in name {
+        strings.extend_from_slice(&ch.to_le_bytes());
+    }
+    strings.extend_from_slice(&[0; 30]); // fifteen empty strings
+    write_resource_entry(&mut res_bytes, 6, 2, &strings, 0x0409);
 
     let out_dir = PathBuf::from(env::var("OUT_DIR").expect("OUT_DIR"));
     let res_path = out_dir.join("app_icon.res");

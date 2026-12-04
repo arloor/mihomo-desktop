@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32">
-  <title>Mihomo Desktop tray icon</title>
-  <path d="M2 15 2.5 4Q2.5 2 4 3L11 7Q16 6 21 7L28 3Q29.5 2 29.5 4L30 15Q32 21 28 25Q24 29 16 29Q8 29 4 25Q0 21 2 15Z" fill="#3B82F6" stroke="#142833" stroke-width="1.5"/>
-  <path d="m8.5 12.5 5 4.5-5 4.5M18.5 21.5H24" fill="none" stroke="#10202B" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"/>
+  <title>Mihomo Desktop tray · Glider</title>
+  <path d="M2 14 29 3 22 28 15 23 10 28 9 18Z" fill="#3B82F6" stroke="#302C35" stroke-width="1.8" stroke-linejoin="round"/>
+  <path d="m9 18 15-10-12 13-2 6Z" fill="#302C35"/>
 </svg>

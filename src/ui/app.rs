@@ -231,9 +231,6 @@ impl MihomoApp {
         let (tray_tx, tray_rx) = mpsc::channel();
         let tray_rx = Arc::new(Mutex::new(tray_rx));
         let initial_hwnd = tray::find_current_process_main_hwnd().unwrap_or(0);
-        if initial_hwnd != 0 {
-            tray::apply_window_icon(initial_hwnd);
-        }
         let main_hwnd = Arc::new(AtomicIsize::new(initial_hwnd));
         let resident_flag = Arc::new(AtomicBool::new(settings.resident_mode));
         let force_quit_flag = Arc::new(AtomicBool::new(false));
@@ -434,7 +431,6 @@ impl MihomoApp {
                     if app.main_hwnd.load(Ordering::SeqCst) == 0 {
                         if let Some(found) = tray::find_current_process_main_hwnd() {
                             app.main_hwnd.store(found, Ordering::SeqCst);
-                            tray::apply_window_icon(found);
                             app.tray.update(|s| s.main_hwnd = found);
                         }
                     }
@@ -501,8 +497,15 @@ impl MihomoApp {
 
     fn handle_tray_command(&mut self, cmd: TrayCommand, window: &mut Window, cx: &mut Context<Self>) {
         match cmd {
-            TrayCommand::ShowWindow => {
+            TrayCommand::ShowWindow | TrayCommand::ToggleWindow => {
                 let h = self.main_hwnd.load(Ordering::SeqCst);
+                if matches!(cmd, TrayCommand::ToggleWindow) {
+                    if tray::main_window_is_shown(h) {
+                        tray::hide_main_window(h);
+                        return;
+                    }
+                    self.page = AppPage::Dashboard;
+                }
                 tray::show_and_focus_main_window(h);
                 window.activate_window();
                 self.trigger_full_refresh();

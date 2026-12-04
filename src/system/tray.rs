@@ -5,6 +5,7 @@ use std::sync::{Arc, Mutex, mpsc};
 #[derive(Debug, Clone)]
 pub enum TrayCommand {
     ShowWindow,
+    ToggleWindow,
     EnableSystemProxy,
     DisableSystemProxy,
     ReapplySystemProxy,
@@ -26,16 +27,34 @@ pub struct TrayState {
     pub main_hwnd: isize,
 }
 
-const TRAY_TUN: &[u8] = include_bytes!("../../assets/tray-tun.png");
-const TRAY_EFFECTIVE: &[u8] = include_bytes!("../../assets/tray-effective.png");
-const TRAY_WARNING: &[u8] = include_bytes!("../../assets/tray-warning.png");
-const TRAY_UNMANAGED: &[u8] = include_bytes!("../../assets/tray-unmanaged.png");
+const TRAY_TUN: StatusIcon = StatusIcon {
+    png: include_bytes!("../../assets/tray-tun.png"),
+    resource: 5,
+};
+const TRAY_EFFECTIVE: StatusIcon = StatusIcon {
+    png: include_bytes!("../../assets/tray-effective.png"),
+    resource: 3,
+};
+const TRAY_WARNING: StatusIcon = StatusIcon {
+    png: include_bytes!("../../assets/tray-warning.png"),
+    resource: 4,
+};
+const TRAY_UNMANAGED: StatusIcon = StatusIcon {
+    png: include_bytes!("../../assets/tray-unmanaged.png"),
+    resource: 2,
+};
 
-fn status_icon_png(
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+struct StatusIcon {
+    png: &'static [u8],
+    resource: u16,
+}
+
+fn status_icon(
     proxy_state: SystemProxyTakeoverState,
     tun_enabled: bool,
     service_running: bool,
-) -> &'static [u8] {
+) -> StatusIcon {
     if tun_enabled && service_running {
         return TRAY_TUN;
     }
@@ -67,13 +86,16 @@ mod win {
     use std::ffi::OsStr;
     use std::os::windows::ffi::OsStrExt;
     use std::sync::OnceLock;
+    use std::sync::atomic::AtomicBool;
     use windows_sys::Win32::Foundation::{
         CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, HWND, LPARAM, LRESULT, POINT,
         WPARAM,
     };
     use windows_sys::Win32::Graphics::Gdi::{CreateBitmap, DeleteObject, HBITMAP};
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
-    use windows_sys::Win32::System::Threading::{CreateMutexW, GetCurrentProcessId};
+    use windows_sys::Win32::System::Threading::{
+        CreateMutexW, GetCurrentProcessId, GetCurrentThreadId,
+    };
     use windows_sys::Win32::UI::Shell::{
         NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW,
         Shell_NotifyIconW,
@@ -83,18 +105,16 @@ mod win {
         DestroyIcon, DestroyMenu, DestroyWindow, DispatchMessageW, EnumWindows, FindWindowW,
         GW_OWNER, GWL_EXSTYLE, GetClassNameW, GetCursorPos, GetMessageW, GetSystemMetrics,
         GetWindow, GetWindowLongW, GetWindowTextW, GetWindowThreadProcessId, HICON, ICON_BIG,
-        ICON_SMALL, IMAGE_ICON, InsertMenuItemW, IsIconic, IsWindow, LR_DEFAULTCOLOR,
-        LR_SHARED, LoadImageW, MENUITEMINFOW, MF_CHECKED, MF_SEPARATOR, MF_STRING, MFS_CHECKED,
-        MIIM_CHECKMARKS, MIIM_ID, MIIM_STATE, MIIM_STRING, MSG, PostMessageW, PostQuitMessage,
-        RegisterClassW, RegisterWindowMessageW, SM_CXICON, SM_CXMENUCHECK, SM_CXSMICON, SM_CYICON,
-        SM_CYMENUCHECK, SM_CYSMICON, SW_HIDE, SW_RESTORE, SW_SHOW, SendMessageW,
-        SetForegroundWindow, SetMenuDefaultItem, ShowWindow, TPM_BOTTOMALIGN, TPM_LEFTALIGN,
-        TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu, TranslateMessage, WM_APP,
-        WM_CONTEXTMENU, WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_NULL, WM_RBUTTONUP, WM_SETICON,
-        WNDCLASSW, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW,
+        ICON_SMALL, InsertMenuItemW, IsIconic, IsWindow, IsWindowVisible, LR_DEFAULTCOLOR,
+        MENUITEMINFOW, MF_CHECKED, MF_SEPARATOR, MF_STRING, MFS_CHECKED, MIIM_CHECKMARKS, MIIM_ID,
+        MIIM_STATE, MIIM_STRING, MSG, PostMessageW, PostThreadMessageW, RegisterClassW,
+        RegisterWindowMessageW, SM_CXICON, SM_CXMENUCHECK, SM_CXSMICON, SM_CYICON, SM_CYMENUCHECK,
+        SM_CYSMICON, SW_HIDE, SW_RESTORE, SW_SHOW, SendMessageW, SetForegroundWindow,
+        SetMenuDefaultItem, ShowWindow, TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_NONOTIFY,
+        TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu, TranslateMessage, WM_APP, WM_CLOSE,
+        WM_CONTEXTMENU, WM_DESTROY, WM_LBUTTONUP, WM_NULL, WM_RBUTTONUP, WM_SETICON, WNDCLASSW,
+        WS_EX_APPWINDOW, WS_EX_TOOLWINDOW,
     };
-
-    const APP_ICON_RESOURCE_ID: usize = 1;
 
     const TRAY_CLASS_NAME: &str = "MihomoDesktopTrayWindow";
     const SINGLE_INSTANCE_MUTEX: &str = "Local\\MihomoDesktopSingleInstanceMutex";
@@ -117,7 +137,10 @@ mod win {
     const ID_QUIT: usize = 2010;
 
     fn to_wide(s: &str) -> Vec<u16> {
-        OsStr::new(s).encode_wide().chain(std::iter::once(0)).collect()
+        OsStr::new(s)
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect()
     }
 
     pub struct SingleInstanceGuard(HANDLE);
@@ -228,6 +251,11 @@ mod win {
         (found != 0).then_some(found)
     }
 
+    pub fn main_window_is_shown(hwnd: isize) -> bool {
+        let h = hwnd as HWND;
+        unsafe { IsWindowVisible(h) != 0 && IsIconic(h) == 0 }
+    }
+
     pub fn hide_main_window(hwnd: isize) {
         if hwnd == 0 {
             return;
@@ -256,48 +284,78 @@ mod win {
         }
     }
 
-    /// Apply the embedded EXE icon resource (`RT_GROUP_ICON` ID 1) to the main GPUI window
-    /// via `WM_SETICON` (`ICON_BIG` and `ICON_SMALL`) so the Windows taskbar, Alt+Tab switcher,
-    /// and window caption always display the crisp DPI-matched app logo.
-    pub fn apply_window_icon(hwnd: isize) {
-        if hwnd == 0 {
+    fn window_icon_key(s: &TrayState) -> (isize, StatusIcon) {
+        (
+            s.main_hwnd,
+            status_icon(s.proxy_state, s.tun_enabled, s.service_running),
+        )
+    }
+
+    fn set_taskbar_icon(hwnd: isize, resource: u16) -> anyhow::Result<()> {
+        use windows::Win32::Foundation::HWND;
+        use windows::Win32::Storage::EnhancedStorage::{
+            PKEY_AppUserModel_ID, PKEY_AppUserModel_RelaunchCommand,
+            PKEY_AppUserModel_RelaunchDisplayNameResource, PKEY_AppUserModel_RelaunchIconResource,
+        };
+        use windows::Win32::UI::Shell::PropertiesSystem::{
+            IPropertyStore, SHGetPropertyStoreForWindow,
+        };
+        let exe = std::env::current_exe()?;
+        let exe = exe.display();
+        unsafe {
+            let props: IPropertyStore = SHGetPropertyStoreForWindow(HWND(hwnd as _))?;
+            for (key, value) in [
+                (PKEY_AppUserModel_RelaunchCommand, format!(r#""{exe}""#)),
+                (
+                    PKEY_AppUserModel_RelaunchDisplayNameResource,
+                    format!("@{exe},-16"),
+                ),
+                (
+                    PKEY_AppUserModel_RelaunchIconResource,
+                    format!("{exe},-{resource}"),
+                ),
+                (PKEY_AppUserModel_ID, "Arloor.MihomoDesktop".into()),
+            ] {
+                props.SetValue(&key, &value.as_str().into())?;
+            }
+            props.Commit()?;
+        }
+        Ok(())
+    }
+
+    fn apply_window_icon((hwnd, icon): (isize, StatusIcon)) {
+        if hwnd == 0 || unsafe { IsWindow(hwnd as HWND) } == 0 {
             return;
         }
-        unsafe {
-            let h = hwnd as HWND;
-            if IsWindow(h) == 0 {
-                return;
-            }
-            let hinstance = GetModuleHandleW(std::ptr::null());
-            let res_id = APP_ICON_RESOURCE_ID as *const u16;
-
-            let big_w = GetSystemMetrics(SM_CXICON).max(32);
-            let big_h = GetSystemMetrics(SM_CYICON).max(32);
-            let big_icon = LoadImageW(
-                hinstance,
-                res_id,
-                IMAGE_ICON,
-                big_w,
-                big_h,
-                LR_DEFAULTCOLOR | LR_SHARED,
-            );
-            if !big_icon.is_null() {
-                SendMessageW(h, WM_SETICON, ICON_BIG as WPARAM, big_icon as LPARAM);
-            }
-
-            let small_w = GetSystemMetrics(SM_CXSMICON).max(16);
-            let small_h = GetSystemMetrics(SM_CYSMICON).max(16);
-            let small_icon = LoadImageW(
-                hinstance,
-                res_id,
-                IMAGE_ICON,
-                small_w,
-                small_h,
-                LR_DEFAULTCOLOR | LR_SHARED,
-            );
-            if !small_icon.is_null() {
-                SendMessageW(h, WM_SETICON, ICON_SMALL as WPARAM, small_icon as LPARAM);
-            }
+        let png = icon.png;
+        if let Err(err) = set_taskbar_icon(hwnd, icon.resource) {
+            tracing::warn!("Updating taskbar icon: {err}");
+        }
+        // WM_SETICON borrows the handle. Reuse process-lifetime icons across window
+        // recreation and status changes, keyed by artwork and native pixel size.
+        static ICONS: OnceLock<Mutex<std::collections::HashMap<(usize, i32, i32), isize>>> =
+            OnceLock::new();
+        for (kind, cx, cy) in [
+            (ICON_BIG, SM_CXICON, SM_CYICON),
+            (ICON_SMALL, SM_CXSMICON, SM_CYSMICON),
+        ] {
+            let width = unsafe { GetSystemMetrics(cx) };
+            let height = unsafe { GetSystemMetrics(cy) };
+            let key = (png.as_ptr() as usize, width, height);
+            let mut icons = ICONS.get_or_init(Default::default).lock().unwrap();
+            let handle = match icons.get(&key) {
+                Some(&handle) => handle,
+                None => {
+                    let handle = create_status_icon(png, width, height) as isize;
+                    if handle == 0 {
+                        continue;
+                    }
+                    icons.insert(key, handle);
+                    handle
+                }
+            };
+            drop(icons);
+            unsafe { SendMessageW(hwnd as HWND, WM_SETICON, kind as WPARAM, handle) };
         }
     }
 
@@ -305,6 +363,7 @@ mod win {
         state: Arc<Mutex<TrayState>>,
         cmd_tx: mpsc::Sender<TrayCommand>,
         taskbar_created_msg: u32,
+        stopping: AtomicBool,
         icon_added: Mutex<bool>,
         current_icon: Mutex<isize>,
     }
@@ -319,6 +378,7 @@ mod win {
 
     impl TrayController {
         pub fn start(initial: TrayState, cmd_tx: mpsc::Sender<TrayCommand>) -> Self {
+            apply_window_icon(window_icon_key(&initial));
             let state = Arc::new(Mutex::new(initial));
             let tray_hwnd = Arc::new(AtomicIsize::new(0));
             let taskbar_created_msg = unsafe {
@@ -330,13 +390,14 @@ mod win {
                 state: Arc::clone(&state),
                 cmd_tx,
                 taskbar_created_msg,
+                stopping: AtomicBool::new(false),
                 icon_added: Mutex::new(false),
                 current_icon: Mutex::new(0),
             });
             let _ = TRAY_RUNTIME.set(Arc::clone(&runtime));
 
             let hwnd_slot = Arc::clone(&tray_hwnd);
-            let _ = std::thread::Builder::new()
+            let thread = std::thread::Builder::new()
                 .name("mihomo-tray".to_string())
                 .spawn(move || unsafe {
                     let hinstance = GetModuleHandleW(std::ptr::null());
@@ -355,42 +416,67 @@ mod win {
                     };
                     RegisterClassW(&wc);
 
-                    let hwnd = CreateWindowExW(
-                        0,
-                        cls_name.as_ptr(),
-                        cls_name.as_ptr(),
-                        0,
-                        0,
-                        0,
-                        0,
-                        0,
-                        std::ptr::null_mut(),
-                        std::ptr::null_mut(),
-                        hinstance,
-                        std::ptr::null(),
-                    );
-                    if hwnd.is_null() {
-                        return;
-                    }
-                    hwnd_slot.store(hwnd as isize, Ordering::SeqCst);
+                    while !runtime.stopping.load(Ordering::SeqCst) {
+                        let hwnd = CreateWindowExW(
+                            WS_EX_TOOLWINDOW,
+                            cls_name.as_ptr(),
+                            cls_name.as_ptr(),
+                            0,
+                            0,
+                            0,
+                            0,
+                            0,
+                            std::ptr::null_mut(),
+                            std::ptr::null_mut(),
+                            hinstance,
+                            std::ptr::null(),
+                        );
+                        if hwnd.is_null() {
+                            tracing::warn!(
+                                "Creating notification window: {}",
+                                std::io::Error::last_os_error()
+                            );
+                            std::thread::sleep(std::time::Duration::from_secs(1));
+                            continue;
+                        }
+                        hwnd_slot.store(hwnd as isize, Ordering::SeqCst);
 
-                    // Apply initial state immediately
-                    PostMessageW(hwnd, WM_TRAY_SYNC, 0, 0);
+                        if runtime.stopping.load(Ordering::SeqCst) {
+                            DestroyWindow(hwnd);
+                            break;
+                        }
+                        // Apply initial state immediately
+                        PostMessageW(hwnd, WM_TRAY_SYNC, 0, 0);
 
-                    let mut msg: MSG = std::mem::zeroed();
-                    while GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {
-                        TranslateMessage(&msg);
-                        DispatchMessageW(&msg);
+                        let mut msg: MSG = std::mem::zeroed();
+                        while IsWindow(hwnd) != 0
+                            && GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0
+                        {
+                            TranslateMessage(&msg);
+                            DispatchMessageW(&msg);
+                        }
+                        hwnd_slot.store(0, Ordering::SeqCst);
+                        if IsWindow(hwnd) != 0 {
+                            DestroyWindow(hwnd);
+                        }
                     }
                 });
 
+            if let Err(err) = thread {
+                tracing::error!("Starting notification thread: {err}");
+            }
             Self { state, tray_hwnd }
         }
 
         pub fn update(&self, edit: impl FnOnce(&mut TrayState)) {
-            {
-                let mut g = self.state.lock().unwrap();
-                edit(&mut g);
+            let (previous, current) = {
+                let mut state = self.state.lock().unwrap();
+                let previous = window_icon_key(&state);
+                edit(&mut state);
+                (previous, window_icon_key(&state))
+            };
+            if previous.0 != current.0 || previous.1.resource != current.1.resource {
+                apply_window_icon(current);
             }
             let h = self.tray_hwnd.load(Ordering::SeqCst);
             if h != 0 {
@@ -401,6 +487,9 @@ mod win {
         }
 
         pub fn shutdown(&self) {
+            if let Some(rt) = TRAY_RUNTIME.get() {
+                rt.stopping.store(true, Ordering::SeqCst);
+            }
             {
                 let mut g = self.state.lock().unwrap();
                 g.visible = false;
@@ -432,6 +521,8 @@ mod win {
         }
 
         match msg {
+            // Only our explicit shutdown may destroy the notification callback window.
+            WM_CLOSE => 0,
             WM_TRAY_SYNC => {
                 sync_tray_icon(hwnd, rt);
                 0
@@ -443,20 +534,19 @@ mod win {
                 0
             }
             WM_TRAY_SHUTDOWN => {
+                unsafe { DestroyWindow(hwnd) };
+                0
+            }
+            WM_DESTROY => {
                 remove_tray_icon(hwnd, rt);
-                unsafe {
-                    DestroyWindow(hwnd);
-                    PostQuitMessage(0);
-                }
+                unsafe { PostThreadMessageW(GetCurrentThreadId(), WM_NULL, 0, 0) };
                 0
             }
             WM_TRAY_CALLBACK => {
                 let event = (lparam as u32) & 0xFFFF;
                 match event {
-                    WM_LBUTTONUP | WM_LBUTTONDBLCLK => {
-                        let main_hwnd = rt.state.lock().unwrap().main_hwnd;
-                        show_and_focus_main_window(main_hwnd);
-                        let _ = rt.cmd_tx.send(TrayCommand::ShowWindow);
+                    WM_LBUTTONUP => {
+                        let _ = rt.cmd_tx.send(TrayCommand::ToggleWindow);
                     }
                     WM_RBUTTONUP | WM_CONTEXTMENU => {
                         show_context_menu(hwnd, rt);
@@ -476,7 +566,14 @@ mod win {
             return;
         }
 
-        let new_icon = create_status_icon(&snapshot);
+        let new_icon = create_status_icon(
+            window_icon_key(&snapshot).1.png,
+            unsafe { GetSystemMetrics(SM_CXSMICON) },
+            unsafe { GetSystemMetrics(SM_CYSMICON) },
+        );
+        if new_icon.is_null() {
+            return;
+        }
         let mut nid: NOTIFYICONDATAW = unsafe { std::mem::zeroed() };
         nid.cbSize = std::mem::size_of::<NOTIFYICONDATAW>() as u32;
         nid.hWnd = hwnd;
@@ -493,14 +590,14 @@ mod win {
 
         let mut added = rt.icon_added.lock().unwrap();
         let ok = unsafe {
-            if *added {
-                Shell_NotifyIconW(NIM_MODIFY, &nid)
-            } else {
-                Shell_NotifyIconW(NIM_ADD, &nid)
-            }
+            (*added && Shell_NotifyIconW(NIM_MODIFY, &nid) != 0)
+                || Shell_NotifyIconW(NIM_ADD, &nid) != 0
+                || Shell_NotifyIconW(NIM_MODIFY, &nid) != 0
         };
-        if ok != 0 {
-            *added = true;
+        *added = ok;
+        if !ok {
+            unsafe { DestroyIcon(new_icon) };
+            return;
         }
 
         let mut prev_icon = rt.current_icon.lock().unwrap();
@@ -535,7 +632,11 @@ mod win {
 
     fn build_tooltip(s: &TrayState) -> String {
         let tun_str = if s.tun_enabled { "开" } else { "关" };
-        let svc_str = if s.service_running { "运行中" } else { "已停止" };
+        let svc_str = if s.service_running {
+            "运行中"
+        } else {
+            "已停止"
+        };
         let proxy_line = match (&s.proxy_state, &s.proxy_reason) {
             (SystemProxyTakeoverState::ManagedIneffective, Some(reason)) => {
                 format!("{} ({reason})", s.proxy_state.label())
@@ -604,12 +705,22 @@ mod win {
                 "代理模式：规则 (Rule)",
             );
             add_item(
-                MF_STRING | if mode_lower == "global" { MF_CHECKED } else { 0 },
+                MF_STRING
+                    | if mode_lower == "global" {
+                        MF_CHECKED
+                    } else {
+                        0
+                    },
                 ID_MODE_GLOBAL,
                 "代理模式：全局 (Global)",
             );
             add_item(
-                MF_STRING | if mode_lower == "direct" { MF_CHECKED } else { 0 },
+                MF_STRING
+                    | if mode_lower == "direct" {
+                        MF_CHECKED
+                    } else {
+                        0
+                    },
                 ID_MODE_DIRECT,
                 "代理模式：直连 (Direct)",
             );
@@ -703,16 +814,15 @@ mod win {
         }
     }
 
-    fn create_status_icon(state: &TrayState) -> HICON {
-        let png = status_icon_png(state.proxy_state, state.tun_enabled, state.service_running);
+    fn create_status_icon(png: &[u8], width: i32, height: i32) -> HICON {
         unsafe {
             CreateIconFromResourceEx(
                 png.as_ptr(),
                 png.len() as u32,
                 1,
                 0x0003_0000,
-                GetSystemMetrics(SM_CXSMICON),
-                GetSystemMetrics(SM_CYSMICON),
+                width,
+                height,
                 LR_DEFAULTCOLOR,
             )
         }
@@ -729,9 +839,11 @@ mod win {
     pub fn find_current_process_main_hwnd() -> Option<isize> {
         None
     }
+    pub fn main_window_is_shown(_: isize) -> bool {
+        false
+    }
     pub fn hide_main_window(_: isize) {}
     pub fn show_and_focus_main_window(_: isize) {}
-    pub fn apply_window_icon(_: isize) {}
 
     #[derive(Clone)]
     pub struct TrayController;
@@ -754,39 +866,39 @@ mod tests {
     fn tray_icon_color_reflects_tun_and_proxy_states() {
         // TUN enabled + service running -> Purple (#A855F7) regardless of system proxy state
         assert_eq!(
-            status_icon_png(SystemProxyTakeoverState::Unmanaged, true, true),
+            status_icon(SystemProxyTakeoverState::Unmanaged, true, true),
             TRAY_TUN
         );
         assert_eq!(
-            status_icon_png(SystemProxyTakeoverState::ManagedEffective, true, true),
+            status_icon(SystemProxyTakeoverState::ManagedEffective, true, true),
             TRAY_TUN
         );
         assert_eq!(
-            status_icon_png(SystemProxyTakeoverState::ManagedIneffective, true, true),
+            status_icon(SystemProxyTakeoverState::ManagedIneffective, true, true),
             TRAY_TUN
         );
 
         // TUN enabled but service stopped -> falls back to system proxy color
         assert_eq!(
-            status_icon_png(SystemProxyTakeoverState::Unmanaged, true, false),
+            status_icon(SystemProxyTakeoverState::Unmanaged, true, false),
             TRAY_UNMANAGED
         );
         assert_eq!(
-            status_icon_png(SystemProxyTakeoverState::ManagedIneffective, true, false),
+            status_icon(SystemProxyTakeoverState::ManagedIneffective, true, false),
             TRAY_WARNING
         );
 
         // TUN disabled -> uses system proxy takeover colors
         assert_eq!(
-            status_icon_png(SystemProxyTakeoverState::ManagedEffective, false, true),
+            status_icon(SystemProxyTakeoverState::ManagedEffective, false, true),
             TRAY_EFFECTIVE
         );
         assert_eq!(
-            status_icon_png(SystemProxyTakeoverState::ManagedIneffective, false, true),
+            status_icon(SystemProxyTakeoverState::ManagedIneffective, false, true),
             TRAY_WARNING
         );
         assert_eq!(
-            status_icon_png(SystemProxyTakeoverState::Unmanaged, false, true),
+            status_icon(SystemProxyTakeoverState::Unmanaged, false, true),
             TRAY_UNMANAGED
         );
     }

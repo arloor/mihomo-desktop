@@ -4077,7 +4077,7 @@ dependencies = [
 
 [[package]]
 name = "mihomo-desktop"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "anyhow",
  "chrono",
@@ -4097,6 +4097,7 @@ dependencies = [
  "tracing-subscriber",
  "urlencoding",
  "uuid",
+ "windows 0.61.3",
  "windows-service",
  "windows-sys 0.59.0",
  "winreg",
