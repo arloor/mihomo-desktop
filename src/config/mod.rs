@@ -1,4 +1,5 @@
 use crate::system::proxy::SystemProxyBackup;
+use crate::ui::AppPage;
 use anyhow::{Context, Result};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -184,6 +185,16 @@ proxy-groups:
 
 pub const DEFAULT_PROXY_BYPASS: &str = "localhost;127.*;[::1];10.*;169.254.*;172.16.*;172.17.*;172.18.*;172.19.*;172.20.*;172.21.*;172.22.*;172.23.*;172.24.*;172.25.*;172.26.*;172.27.*;172.28.*;172.29.*;172.30.*;172.31.*;192.168.*;<local>";
 
+fn deserialize_default_page<'de, D>(deserializer: D) -> std::result::Result<AppPage, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let raw = Option::<serde_json::Value>::deserialize(deserializer)?;
+    Ok(raw
+        .and_then(|v| serde_json::from_value::<AppPage>(v).ok())
+        .unwrap_or_default())
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppSettings {
@@ -204,6 +215,8 @@ pub struct AppSettings {
     pub delay_test_url: String,
     pub delay_test_timeout_ms: u32,
     pub dark_mode: bool,
+    #[serde(default, deserialize_with = "deserialize_default_page")]
+    pub default_page: AppPage,
     pub use_proxy_for_github: bool,
     pub include_prerelease: bool,
     pub active_profile_id: Option<String>,
@@ -228,6 +241,7 @@ impl Default for AppSettings {
             delay_test_url: "http://www.gstatic.com/generate_204".to_string(),
             delay_test_timeout_ms: 5000,
             dark_mode: false,
+            default_page: AppPage::Dashboard,
             use_proxy_for_github: true,
             include_prerelease: false,
             active_profile_id: None,
@@ -1371,7 +1385,29 @@ dns:
     fn default_settings_use_light_mode() {
         let defaults = AppSettings::default();
         assert!(!defaults.dark_mode);
+        assert_eq!(defaults.default_page, AppPage::Dashboard);
         assert!(defaults.system_proxy_backup.is_none());
+    }
+
+    #[test]
+    fn settings_default_page_roundtrip_and_fallback() {
+        let legacy: AppSettings = serde_json::from_str(r#"{"dark_mode": true}"#).unwrap();
+        assert!(legacy.dark_mode);
+        assert_eq!(legacy.default_page, AppPage::Dashboard);
+
+        let unknown: AppSettings =
+            serde_json::from_str(r#"{"dark_mode": true, "default_page": "nonexistent_tab"}"#)
+                .unwrap();
+        assert!(unknown.dark_mode);
+        assert_eq!(unknown.default_page, AppPage::Dashboard);
+
+        for page in AppPage::ALL {
+            let mut s = AppSettings::default();
+            s.default_page = page;
+            let json = serde_json::to_string(&s).unwrap();
+            let restored: AppSettings = serde_json::from_str(&json).unwrap();
+            assert_eq!(restored.default_page, page);
+        }
     }
 
     #[test]

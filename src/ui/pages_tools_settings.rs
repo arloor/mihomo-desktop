@@ -4,7 +4,7 @@ use crate::ui::app::UiEvent;
 use gpui_kit::component::Disableable as _;
 use crate::ui::app::MihomoApp;
 use crate::ui::{
-    ToolsTab, a11y_card, a11y_pill_badge, a11y_status_badge, section_header, section_title,
+    AppPage, ToolsTab, a11y_card, a11y_pill_badge, a11y_status_badge, section_header, section_title,
 };
 
 use gpui_kit::assets::IconName;
@@ -900,6 +900,49 @@ impl MihomoApp {
                             .on_change(cx.listener(|this, v, _, cx| {
                                 this.toggle_resident_mode(*v);
                                 cx.notify();
+                            })),
+                    ),
+            )
+            // Default Page Card (controls initial & tray-restored tab)
+            .child(
+                a11y_card("settings-default-page-card", "默认打开页面", cx)
+                    .v_flex()
+                    .gap_3()
+                    .child(section_header(
+                        "默认打开页面",
+                        "启动应用或从托盘展示窗口时默认进入的标签页。",
+                        cx,
+                    ))
+                    .child(
+                        div()
+                            .id("setting-default-page-group")
+                            .accessibility_id("setting-default-page-group")
+                            .role(Role::Group)
+                            .aria_label("默认打开页面")
+                            .h_flex()
+                            .flex_wrap()
+                            .gap_1p5()
+                            .children(AppPage::ALL.into_iter().map(|p| {
+                                let active = self.settings.default_page == p;
+                                let bid = SharedString::from(format!(
+                                    "setting-default-page-{}",
+                                    p.config_key()
+                                ));
+                                let mut b = Button::new(bid.clone())
+                                    .accessibility_id(bid)
+                                    .accessibility_label(format!("默认打开页面：{}", p.title()))
+                                    .toggled(active)
+                                    .small()
+                                    .icon(p.icon())
+                                    .label(p.title())
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.set_default_page(p);
+                                        cx.notify();
+                                    }));
+                                if active {
+                                    b = b.primary();
+                                }
+                                b
                             })),
                     ),
             )

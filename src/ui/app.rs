@@ -346,8 +346,9 @@ impl MihomoApp {
         let focus_handle = cx.focus_handle();
         window.focus(&focus_handle, cx);
 
+        let initial_page = settings.default_page;
         let app = Self {
-            page: AppPage::Dashboard,
+            page: initial_page,
             settings,
             profiles,
             service_status,
@@ -495,17 +496,24 @@ impl MihomoApp {
         .detach();
     }
 
+    pub fn navigate_to(&mut self, page: AppPage) {
+        self.page = page;
+        if page == AppPage::Connections {
+            self.trigger_connections_refresh();
+        } else if page == AppPage::Cores {
+            self.local_cores = core_manager::list_local_cores();
+        }
+    }
+
     fn handle_tray_command(&mut self, cmd: TrayCommand, window: &mut Window, cx: &mut Context<Self>) {
         match cmd {
             TrayCommand::ShowWindow | TrayCommand::ToggleWindow => {
                 let h = self.main_hwnd.load(Ordering::SeqCst);
-                if matches!(cmd, TrayCommand::ToggleWindow) {
-                    if tray::main_window_is_shown(h) {
-                        tray::hide_main_window(h);
-                        return;
-                    }
-                    self.page = AppPage::Dashboard;
+                if matches!(cmd, TrayCommand::ToggleWindow) && tray::main_window_is_shown(h) {
+                    tray::hide_main_window(h);
+                    return;
                 }
+                self.navigate_to(self.settings.default_page);
                 tray::show_and_focus_main_window(h);
                 window.activate_window();
                 self.trigger_full_refresh();
@@ -1872,6 +1880,21 @@ impl MihomoApp {
         self.trigger_full_refresh();
     }
 
+    pub fn set_default_page(&mut self, page: AppPage) {
+        if self.settings.default_page == page {
+            return;
+        }
+        self.settings.default_page = page;
+        match config::save_settings(&self.settings) {
+            Ok(()) => {
+                self.set_notice(false, format!("默认打开页面已设为「{}」", page.title()));
+            }
+            Err(e) => {
+                self.set_notice(true, format!("保存默认打开页面失败: {e}"));
+            }
+        }
+    }
+
     pub fn set_dark_mode(&mut self, dark: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.settings.dark_mode = dark;
         let mode = if dark {
@@ -2110,12 +2133,7 @@ impl MihomoApp {
                                     .hover(|s| s.bg(theme.list_hover))
                             })
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                this.page = p;
-                                if p == AppPage::Connections {
-                                    this.trigger_connections_refresh();
-                                } else if p == AppPage::Cores {
-                                    this.local_cores = core_manager::list_local_cores();
-                                }
+                                this.navigate_to(p);
                                 cx.notify();
                             }))
                             .child(Icon::new(p.icon()).size_4())

@@ -10,9 +10,12 @@ pub use app::MihomoApp;
 use gpui_kit::base::SelectableText;
 use gpui_kit::component::{ActiveTheme as _, StyledExt as _};
 use gpui_kit::*;
+use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum AppPage {
+    #[default]
     Dashboard,
     Proxies,
     Profiles,
@@ -24,6 +27,19 @@ pub enum AppPage {
 }
 
 impl AppPage {
+    pub fn config_key(self) -> &'static str {
+        match self {
+            Self::Dashboard => "dashboard",
+            Self::Proxies => "proxies",
+            Self::Profiles => "profiles",
+            Self::Providers => "providers",
+            Self::Connections => "connections",
+            Self::Cores => "cores",
+            Self::Tools => "tools",
+            Self::Settings => "settings",
+        }
+    }
+
     pub fn title(self) -> &'static str {
         match self {
             Self::Dashboard => "概览",
