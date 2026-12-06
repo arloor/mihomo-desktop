@@ -14,7 +14,9 @@ use crate::system::{
     service::{self, ServiceStatusInfo},
     tray::{self, TrayCommand, TrayController, TrayState},
 };
-use crate::ui::{AppPage, ConnSort, ProvidersTab, ProxySort, ToolsTab, a11y_status_badge};
+use crate::ui::{
+    AppPage, ConnSort, ConnectionSpeedTracker, ProvidersTab, ProxySort, ToolsTab, a11y_status_badge,
+};
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -34,7 +36,7 @@ use std::path::Path;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 #[derive(Debug)]
 pub enum UiEvent {
@@ -50,9 +52,12 @@ pub enum UiEvent {
         proxy_providers: Option<HashMap<String, ProxyProvider>>,
         rule_providers: Option<HashMap<String, RuleProvider>>,
         rules: Option<Vec<RuleItem>>,
-        connections: Option<ConnectionsResponse>,
+        connections: Option<(ConnectionsResponse, Instant)>,
     },
-    ConnectionsRefreshed(ConnectionsResponse),
+    ConnectionsRefreshed {
+        response: ConnectionsResponse,
+        fetched_at: Instant,
+    },
     DelayTested {
         proxy_name: String,
         delay: Result<u32, String>,
@@ -111,6 +116,7 @@ pub struct MihomoApp {
     pub rule_providers: HashMap<String, RuleProvider>,
     pub rules: Vec<RuleItem>,
     pub connections: ConnectionsResponse,
+    pub conn_speeds: ConnectionSpeedTracker,
 
     // Live WebSocket telemetry
     pub telemetry: Arc<Mutex<LiveTelemetry>>,
@@ -367,6 +373,7 @@ impl MihomoApp {
             rule_providers: HashMap::new(),
             rules: Vec::new(),
             connections: ConnectionsResponse::default(),
+            conn_speeds: ConnectionSpeedTracker::default(),
             telemetry,
             selected_group: None,
             proxy_sort: ProxySort::Default,
@@ -646,17 +653,18 @@ impl MihomoApp {
                 if let Some(r) = rules {
                     self.rules = r;
                 }
-                if let Some(c) = connections {
-                    if !self.connections_paused {
-                        self.connections = c;
-                    }
+                if !api_online {
+                    self.conn_speeds.reset();
+                } else if let Some((c, fetched_at)) = connections {
+                    self.apply_connections_snapshot(c, fetched_at);
                 }
                 self.sync_tray_state();
             }
-            UiEvent::ConnectionsRefreshed(c) => {
-                if !self.connections_paused {
-                    self.connections = c;
-                }
+            UiEvent::ConnectionsRefreshed {
+                response,
+                fetched_at,
+            } => {
+                self.apply_connections_snapshot(response, fetched_at);
             }
             UiEvent::DelayTested { proxy_name, delay } => match delay {
                 Ok(ms) => {
@@ -941,7 +949,13 @@ impl MihomoApp {
                         client.get_proxy_providers(),
                         client.get_rule_providers(),
                         client.get_rules(),
-                        client.get_connections(),
+                        async {
+                            client
+                                .get_connections()
+                                .await
+                                .ok()
+                                .map(|c| (c, Instant::now()))
+                        },
                     );
                     (
                         cfg.ok(),
@@ -949,7 +963,7 @@ impl MihomoApp {
                         pp.ok().map(|x| x.providers),
                         rp.ok().map(|x| x.providers),
                         rls.ok().map(|x| x.rules),
-                        conns.ok(),
+                        conns,
                     )
                 } else {
                     (None, None, None, None, None, None)
@@ -971,12 +985,25 @@ impl MihomoApp {
         });
     }
 
+    fn apply_connections_snapshot(&mut self, response: ConnectionsResponse, fetched_at: Instant) {
+        if self.connections_paused {
+            return;
+        }
+        let items = response.connections.as_deref().unwrap_or(&[]);
+        if self.conn_speeds.record_sample(items, fetched_at) {
+            self.connections = response;
+        }
+    }
+
     pub fn trigger_connections_refresh(&self) {
         let tx = self.tx.clone();
         let client = self.client();
         tokio_rt().spawn(async move {
-            if let Ok(conns) = client.get_connections().await {
-                let _ = tx.send(UiEvent::ConnectionsRefreshed(conns));
+            if let Ok(response) = client.get_connections().await {
+                let _ = tx.send(UiEvent::ConnectionsRefreshed {
+                    response,
+                    fetched_at: Instant::now(),
+                });
             }
         });
     }

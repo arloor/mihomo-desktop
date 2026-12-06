@@ -1,9 +1,9 @@
-use crate::config::format_bytes;
+use crate::config::{format_bytes, format_speed};
 use crate::system::core_manager::short_variant_name;
 use crate::ui::app::MihomoApp;
 use crate::ui::{
     ConnSort, a11y_card, a11y_pill_badge, a11y_status_badge, card, pill_badge, section_header,
-    section_title,
+    section_title, sort_connections,
 };
 
 use gpui_kit::assets::IconName;
@@ -40,14 +40,16 @@ impl MihomoApp {
                         .iter()
                         .any(|ch| ch.to_lowercase().contains(&search))
             })
-            .map(|conn| (conn, chrono::DateTime::parse_from_rfc3339(&conn.start).ok()))
+            .map(|conn| {
+                (
+                    conn,
+                    chrono::DateTime::parse_from_rfc3339(&conn.start).ok(),
+                    self.conn_speeds.speed(&conn.id),
+                )
+            })
             .collect();
 
-        match self.conn_sort {
-            ConnSort::Newest => list.sort_by_key(|(conn, start)| (std::cmp::Reverse(*start), &conn.id)),
-            ConnSort::DownloadDesc => list.sort_by_key(|(conn, _)| std::cmp::Reverse(conn.download)),
-            ConnSort::UploadDesc => list.sort_by_key(|(conn, _)| std::cmp::Reverse(conn.upload)),
-        }
+        sort_connections(&mut list, self.conn_sort);
 
         let shown_count = list.len().min(150);
 
@@ -121,6 +123,9 @@ impl MihomoApp {
                                     })
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.connections_paused = !this.connections_paused;
+                                        if !this.connections_paused {
+                                            this.trigger_connections_refresh();
+                                        }
                                         cx.notify();
                                     })),
                             )
@@ -162,12 +167,15 @@ impl MihomoApp {
                             .role(Role::Group)
                             .aria_label("连接排序方式")
                             .h_flex()
+                            .flex_wrap()
                             .gap_1p5()
                             .children(
                                 [
                                     (ConnSort::Newest, "最新优先"),
-                                    (ConnSort::DownloadDesc, "按下载"),
-                                    (ConnSort::UploadDesc, "按上传"),
+                                    (ConnSort::DownloadSpeedDesc, "下载速度"),
+                                    (ConnSort::UploadSpeedDesc, "上传速度"),
+                                    (ConnSort::DownloadDesc, "下载总量"),
+                                    (ConnSort::UploadDesc, "上传总量"),
                                 ]
                                 .into_iter()
                                 .map(|(s, lbl)| {
@@ -219,7 +227,7 @@ impl MihomoApp {
                                 )
                             })
                             .children(list.into_iter().take(shown_count).enumerate().map(
-                                |(idx, (conn, start))| {
+                                |(idx, (conn, start, speed))| {
                                     let started = start.map_or_else(
                                         || "时间未知".to_string(),
                                         |time| time.with_timezone(&chrono::Local).format("%Y-%m-%d %H:%M:%S 建立").to_string(),
@@ -253,8 +261,10 @@ impl MihomoApp {
                                     );
                                     let down_str = format_bytes(conn.download);
                                     let up_str = format_bytes(conn.upload);
+                                    let down_speed_str = format_speed(speed.download);
+                                    let up_speed_str = format_speed(speed.upload);
                                     let row_label = format!(
-                                        "{net} {host}{}，链路 {chain}，下载 {down_str}，上传 {up_str}",
+                                        "{net} {host}{}，链路 {chain}，下载速度 {down_speed_str}，上传速度 {up_speed_str}，下载 {down_str}，上传 {up_str}",
                                         if conn.metadata.process.is_empty() {
                                             String::new()
                                         } else {
@@ -332,15 +342,57 @@ impl MihomoApp {
                                                     div()
                                                         .v_flex()
                                                         .items_end()
+                                                        .min_w(px(92.))
+                                                        .text_xs()
+                                                        .child(
+                                                            div()
+                                                                .text_color(if speed.download > 0 {
+                                                                    theme.success
+                                                                } else {
+                                                                    theme.muted_foreground
+                                                                })
+                                                                .when(speed.download > 0, |el| {
+                                                                    el.font_semibold()
+                                                                })
+                                                                .child(format!("↓ {down_speed_str}")),
+                                                        )
+                                                        .child(
+                                                            div()
+                                                                .text_color(if speed.upload > 0 {
+                                                                    theme.info
+                                                                } else {
+                                                                    theme.muted_foreground
+                                                                })
+                                                                .when(speed.upload > 0, |el| {
+                                                                    el.font_semibold()
+                                                                })
+                                                                .child(format!("↑ {up_speed_str}")),
+                                                        ),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .v_flex()
+                                                        .items_end()
+                                                        .min_w(px(72.))
                                                         .text_xs()
                                                         .child(
                                                             div()
                                                                 .text_color(theme.success)
+                                                                .when(
+                                                                    self.conn_sort
+                                                                        == ConnSort::DownloadDesc,
+                                                                    |el| el.font_semibold(),
+                                                                )
                                                                 .child(format!("↓ {down_str}")),
                                                         )
                                                         .child(
                                                             div()
                                                                 .text_color(theme.info)
+                                                                .when(
+                                                                    self.conn_sort
+                                                                        == ConnSort::UploadDesc,
+                                                                    |el| el.font_semibold(),
+                                                                )
                                                                 .child(format!("↑ {up_str}")),
                                                         ),
                                                 )
