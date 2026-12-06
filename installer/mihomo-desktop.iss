@@ -45,6 +45,8 @@ Source: "{#StageDir}\mihomo-desktop.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#StageDir}\mihomo.exe"; DestDir: "{app}"; Flags: ignoreversion
 ; Bundled GeoIP / GeoSite / MMDB / ASN databases for offline cold-start reliability
 Source: "{#StageDir}\geo\*"; DestDir: "{app}\geo"; Flags: ignoreversion recursesubdirs createallsubdirs
+; Bundled UI fonts (Inter + HarmonyOS Sans SC + JetBrains Mono) so typography does not rely on OS fonts
+Source: "{#StageDir}\fonts\*"; DestDir: "{app}\fonts"; Flags: ignoreversion recursesubdirs createallsubdirs skipifsourcedoesntexist
 
 [Icons]
 Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"

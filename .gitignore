@@ -4,6 +4,7 @@
 # Installer staging, output binaries, and downloaded third-party assets
 /dist/
 /installer/geo/
+/installer/fonts/
 /installer/*.exe
 
 # Debug symbols & backups

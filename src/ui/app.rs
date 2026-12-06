@@ -2277,6 +2277,7 @@ impl Render for MihomoApp {
         let sidebar = self.render_sidebar(cx);
         let bg = cx.theme().background;
         let fg = cx.theme().foreground;
+        let font_family = cx.theme().font_family.clone();
 
         div()
             .id("mihomo-app-root")
@@ -2296,6 +2297,11 @@ impl Render for MihomoApp {
             .size_full()
             .bg(bg)
             .text_color(fg)
+            .font_family(font_family)
+            .when_some(crate::fonts::ui_font_fallbacks(), |mut el, fallbacks| {
+                el.style().text.font_fallbacks = Some(fallbacks);
+                el
+            })
             .child(title_bar)
             .child(
                 div()

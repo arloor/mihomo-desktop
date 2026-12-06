@@ -130,18 +130,115 @@ foreach ($asset in $GeoAssets) {
     }
 }
 
+Write-Host "==> 3b. Ensuring bundled UI fonts (Inter + HarmonyOS Sans SC + JetBrains Mono)..." -ForegroundColor Cyan
+$FontsCacheDir = Join-Path $RepoRoot "installer\fonts"
+New-Item -ItemType Directory -Force -Path $FontsCacheDir | Out-Null
+
+$LocalFontDirs = @(
+    (Join-Path $env:LOCALAPPDATA "Microsoft\Windows\Fonts"),
+    (Join-Path $env:SystemRoot "Fonts")
+)
+
+function Find-LocalFontFile([string[]]$CandidateNames) {
+    foreach ($dir in $LocalFontDirs) {
+        if (-not $dir -or -not (Test-Path $dir)) { continue }
+        foreach ($name in $CandidateNames) {
+            $p = Join-Path $dir $name
+            if ((Test-Path $p) -and ((Get-Item $p).Length -gt 0)) {
+                return $p
+            }
+        }
+    }
+    return $null
+}
+
+function Ensure-FontPack {
+    param(
+        [string]$PackName,
+        [string]$ZipUrl,
+        [hashtable]$Targets # DestFileName => @(candidate source file names inside local fonts or zip)
+    )
+    $missing = @()
+    foreach ($destName in $Targets.Keys) {
+        $destPath = Join-Path $FontsCacheDir $destName
+        if ((Test-Path $destPath) -and ((Get-Item $destPath).Length -gt 0)) {
+            continue
+        }
+        $localSrc = Find-LocalFontFile $Targets[$destName]
+        if ($localSrc) {
+            Copy-Item -Force $localSrc $destPath
+            Write-Host "    Copied local font $destName" -ForegroundColor Green
+            continue
+        }
+        $missing += $destName
+    }
+    if ($missing.Count -eq 0) {
+        return
+    }
+
+    $tmpZip = Join-Path $env:TEMP "mihomo-font-$PackName-$([guid]::NewGuid().ToString('N')).zip"
+    $tmpExtract = Join-Path $env:TEMP "mihomo-font-$PackName-extract-$([guid]::NewGuid().ToString('N'))"
+    try {
+        Write-Host "    Downloading $PackName fonts from $ZipUrl ..." -ForegroundColor Yellow
+        curl.exe -fsSL --retry 3 --connect-timeout 25 -o $tmpZip $ZipUrl
+        if ($LASTEXITCODE -ne 0 -or -not (Test-Path $tmpZip)) {
+            throw "Failed to download $PackName fonts from $ZipUrl"
+        }
+        Expand-Archive -Path $tmpZip -DestinationPath $tmpExtract -Force
+        $allExtracted = Get-ChildItem -Path $tmpExtract -Recurse -File -Filter "*.ttf"
+        foreach ($destName in $missing) {
+            $candidates = $Targets[$destName]
+            $matched = $null
+            foreach ($cand in $candidates) {
+                $matched = $allExtracted | Where-Object { $_.Name -ieq $cand } | Select-Object -First 1
+                if ($matched) { break }
+            }
+            if (-not $matched) {
+                throw "Expected font file ($($candidates -join ' / ')) not found inside $ZipUrl"
+            }
+            Copy-Item -Force $matched.FullName (Join-Path $FontsCacheDir $destName)
+            Write-Host "    Extracted $destName" -ForegroundColor Green
+        }
+    } finally {
+        Remove-Item -Force $tmpZip -ErrorAction SilentlyContinue
+        Remove-Item -Recurse -Force $tmpExtract -ErrorAction SilentlyContinue
+    }
+}
+
+Ensure-FontPack -PackName "Inter" -ZipUrl "${MirrorPrefix}https://github.com/rsms/inter/releases/download/v4.1/Inter-4.1.zip" -Targets @{
+    "Inter-Regular.ttf"  = @("Inter-Regular.ttf", "Inter_18pt-Regular.ttf")
+    "Inter-Medium.ttf"   = @("Inter-Medium.ttf", "Inter_18pt-Medium.ttf")
+    "Inter-SemiBold.ttf" = @("Inter-SemiBold.ttf", "Inter_18pt-SemiBold.ttf")
+    "Inter-Bold.ttf"     = @("Inter-Bold.ttf", "Inter_18pt-Bold.ttf")
+}
+Ensure-FontPack -PackName "HarmonyOS-SansSC" -ZipUrl "https://developer.huawei.com/images/download/general/HarmonyOS-Sans.zip" -Targets @{
+    "HarmonyOS_SansSC_Regular.ttf" = @("HarmonyOS_SansSC_Regular.ttf", "HarmonyOS_Sans_SC_Regular.ttf")
+    "HarmonyOS_SansSC_Medium.ttf"  = @("HarmonyOS_SansSC_Medium.ttf", "HarmonyOS_Sans_SC_Medium.ttf")
+    "HarmonyOS_SansSC_Bold.ttf"    = @("HarmonyOS_SansSC_Bold.ttf", "HarmonyOS_Sans_SC_Bold.ttf")
+}
+Ensure-FontPack -PackName "JetBrainsMono" -ZipUrl "${MirrorPrefix}https://github.com/JetBrains/JetBrainsMono/releases/download/v2.304/JetBrainsMono-2.304.zip" -Targets @{
+    "JetBrainsMono-Regular.ttf" = @("JetBrainsMono-Regular.ttf")
+    "JetBrainsMono-Medium.ttf"  = @("JetBrainsMono-Medium.ttf")
+    "JetBrainsMono-Bold.ttf"    = @("JetBrainsMono-Bold.ttf")
+}
+
 Write-Host "==> 4. Staging bundle into dist\stage..." -ForegroundColor Cyan
 $StageDir = Join-Path $RepoRoot "dist\stage"
 $StageGeoDir = Join-Path $StageDir "geo"
+$StageFontsDir = Join-Path $StageDir "fonts"
 if (Test-Path $StageDir) {
     Remove-Item -Recurse -Force $StageDir
 }
 New-Item -ItemType Directory -Force -Path $StageDir | Out-Null
 New-Item -ItemType Directory -Force -Path $StageGeoDir | Out-Null
+New-Item -ItemType Directory -Force -Path $StageFontsDir | Out-Null
 Copy-Item -Force $DesktopExe (Join-Path $StageDir "mihomo-desktop.exe")
 Copy-Item -Force $ResolvedCore (Join-Path $StageDir "mihomo.exe")
 foreach ($asset in $GeoAssets) {
     Copy-Item -Force (Join-Path $GeoCacheDir $asset.Name) (Join-Path $StageGeoDir $asset.Name)
+}
+Get-ChildItem -Path $FontsCacheDir -File -Filter "*.ttf" | ForEach-Object {
+    Copy-Item -Force $_.FullName (Join-Path $StageFontsDir $_.Name)
 }
 
 # Also generate standalone Install.cmd / Uninstall.cmd inside dist\stage so it can be installed even without Inno Setup

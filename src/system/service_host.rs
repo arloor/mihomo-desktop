@@ -577,6 +577,24 @@ mod win_service {
                     host_exe.display()
                 )
             })?;
+            // Also mirror sibling bundled UI fonts (if present) alongside the installed binary.
+            if let Some(src_fonts) = current_exe.parent().map(|p| p.join("fonts")) {
+                if src_fonts.is_dir() {
+                    let dst_fonts = core_dir.join("fonts");
+                    if fs::create_dir_all(&dst_fonts).is_ok() {
+                        if let Ok(entries) = fs::read_dir(&src_fonts) {
+                            for entry in entries.flatten() {
+                                let p = entry.path();
+                                if p.is_file() {
+                                    if let Some(name) = p.file_name() {
+                                        let _ = fs::copy(&p, dst_fonts.join(name));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
 
         // Ensure mihomo.exe exists (copy bundled core if missing or if explicitly provided)
