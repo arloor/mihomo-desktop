@@ -145,7 +145,9 @@ impl ConnectionSpeedTracker {
         self.last_applied_at = None;
         self.last_speed_sample_at = None;
         self.prev_totals.clear();
+        self.prev_totals.shrink_to_fit();
         self.speeds.clear();
+        self.speeds.shrink_to_fit();
     }
 
     pub fn speed(&self, conn_id: &str) -> ConnectionSpeed {

@@ -24,7 +24,10 @@ impl MihomoApp {
         let theme = cx.theme();
 
         // Full-height YAML preview mode: eliminates nested dual scrollbars and gives maximum reading space.
-        if let Some((title, line_count)) = self.preview_yaml.clone() {
+        if let (Some((title, line_count)), Some(editor_state)) = (
+            self.preview_yaml.clone(),
+            self.preview_yaml_editor.as_ref(),
+        ) {
             let meta_text = format!("{line_count} 行 · Ctrl+F 搜索 · Esc 返回");
             return div()
                 .id("yaml-preview-view")
@@ -97,9 +100,11 @@ impl MihomoApp {
                                         .label("自动换行")
                                         .on_change(cx.listener(|this, checked, window, cx| {
                                             this.preview_yaml_soft_wrap = *checked;
-                                            this.preview_yaml_editor.update(cx, |state, cx| {
-                                                state.set_soft_wrap(*checked, window, cx);
-                                            });
+                                            if let Some(editor) = &this.preview_yaml_editor {
+                                                editor.update(cx, |state, cx| {
+                                                    state.set_soft_wrap(*checked, window, cx);
+                                                });
+                                            }
                                             cx.notify();
                                         })),
                                 )
@@ -110,8 +115,10 @@ impl MihomoApp {
                                         .icon(IconName::Copy)
                                         .label("复制全部")
                                         .on_click(cx.listener(|this, _, _, cx| {
-                                            let content =
-                                                this.preview_yaml_editor.read(cx).value().to_string();
+                                            let Some(editor) = &this.preview_yaml_editor else {
+                                                return;
+                                            };
+                                            let content = editor.read(cx).value().to_string();
                                             cx.write_to_clipboard(ClipboardItem::new_string(
                                                 content,
                                             ));
@@ -127,7 +134,7 @@ impl MihomoApp {
                         .min_h_0()
                         .w_full()
                         .child(
-                            Editor::new(&self.preview_yaml_editor)
+                            Editor::new(editor_state)
                                 .aria_label(format!("YAML 预览：{title}"))
                                 .readonly(true)
                                 .h(relative(1.))
@@ -549,26 +556,8 @@ impl MihomoApp {
     ) -> impl IntoElement {
         let theme = cx.theme();
         let active_tab = self.providers_tab;
-
-        let mut proxy_provs: Vec<_> = self.proxy_providers.values().cloned().collect();
-        proxy_provs.sort_by(|a, b| a.name.cmp(&b.name));
-
-        let mut rule_provs: Vec<_> = self.rule_providers.values().cloned().collect();
-        rule_provs.sort_by(|a, b| a.name.cmp(&b.name));
-
-        let rule_kw = self.rule_search_input.read(cx).value().to_lowercase();
-        let filtered_rules: Vec<_> = self
-            .rules
-            .iter()
-            .enumerate()
-            .filter(|(_, r)| {
-                rule_kw.is_empty()
-                    || r.rule_type.to_lowercase().contains(&rule_kw)
-                    || r.payload.to_lowercase().contains(&rule_kw)
-                    || r.proxy.to_lowercase().contains(&rule_kw)
-            })
-            .take(250)
-            .collect();
+        let rule_prov_count = self.rule_providers.len();
+        let proxy_prov_count = self.proxy_providers.len();
 
         div()
             .v_flex()
@@ -594,11 +583,11 @@ impl MihomoApp {
                                 [
                                     (
                                         ProvidersTab::RuleProviders,
-                                        format!("规则集合 ({})", rule_provs.len()),
+                                        format!("规则集合 ({rule_prov_count})"),
                                     ),
                                     (
                                         ProvidersTab::ProxyProviders,
-                                        format!("代理集合 ({})", proxy_provs.len()),
+                                        format!("代理集合 ({proxy_prov_count})"),
                                     ),
                                     (
                                         ProvidersTab::Rules,
@@ -670,6 +659,8 @@ impl MihomoApp {
                     .overflow_y_scrollbar()
                     .child(match active_tab {
                         ProvidersTab::ProxyProviders => {
+                            let mut proxy_provs: Vec<_> = self.proxy_providers.values().collect();
+                            proxy_provs.sort_by(|a, b| a.name.cmp(&b.name));
                             let pp_count = proxy_provs.len();
                             div()
                                 .id("proxy-providers-list")
@@ -856,6 +847,8 @@ impl MihomoApp {
                                 .into_any_element()
                         }
                         ProvidersTab::RuleProviders => {
+                            let mut rule_provs: Vec<_> = self.rule_providers.values().collect();
+                            rule_provs.sort_by(|a, b| a.name.cmp(&b.name));
                             let rp_count = rule_provs.len();
                             div()
                                 .id("rule-providers-list")
@@ -965,6 +958,19 @@ impl MihomoApp {
                                 .into_any_element()
                         }
                         ProvidersTab::Rules => {
+                            let rule_kw = self.rule_search_input.read(cx).value().to_lowercase();
+                            let filtered_rules: Vec<_> = self
+                                .rules
+                                .iter()
+                                .enumerate()
+                                .filter(|(_, r)| {
+                                    rule_kw.is_empty()
+                                        || r.rule_type.to_lowercase().contains(&rule_kw)
+                                        || r.payload.to_lowercase().contains(&rule_kw)
+                                        || r.proxy.to_lowercase().contains(&rule_kw)
+                                })
+                                .take(250)
+                                .collect();
                             let shown_rules = filtered_rules.len();
                             let summary = format!(
                                 "共 {} 条规则，当前显示前 {shown_rules} 条匹配结果",

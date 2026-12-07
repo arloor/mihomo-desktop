@@ -9,8 +9,46 @@ use std::collections::HashMap;
 use std::time::Duration;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 
+pub fn normalize_controller_addr(controller_addr: &str) -> &str {
+    let clean = controller_addr
+        .trim()
+        .trim_start_matches("http://")
+        .trim_start_matches("https://")
+        .trim_end_matches('/');
+    if clean.is_empty() {
+        "127.0.0.1:9090"
+    } else {
+        clean
+    }
+}
+
+/// Build a Mihomo controller WebSocket URL without constructing a `reqwest::Client`.
+pub fn build_ws_url(
+    controller_addr: &str,
+    secret: &str,
+    path: &str,
+    query: Option<&str>,
+) -> String {
+    let addr = normalize_controller_addr(controller_addr);
+    let mut params = Vec::new();
+    if let Some(q) = query {
+        if !q.is_empty() {
+            params.push(q.to_string());
+        }
+    }
+    if !secret.is_empty() {
+        params.push(format!("token={}", urlencoding::encode(secret)));
+    }
+    if params.is_empty() {
+        format!("ws://{addr}{path}")
+    } else {
+        format!("ws://{addr}{path}?{}", params.join("&"))
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct MihomoClient {
+    addr: String,
     base_url: String,
     ws_base_url: String,
     secret: String,
@@ -19,16 +57,7 @@ pub struct MihomoClient {
 
 impl MihomoClient {
     pub fn new(controller_addr: &str, secret: &str) -> Self {
-        let clean = controller_addr
-            .trim()
-            .trim_start_matches("http://")
-            .trim_start_matches("https://")
-            .trim_end_matches('/');
-        let addr = if clean.is_empty() {
-            "127.0.0.1:9090"
-        } else {
-            clean
-        };
+        let addr = normalize_controller_addr(controller_addr);
 
         let mut headers = HeaderMap::new();
         if !secret.is_empty() {
@@ -46,11 +75,16 @@ impl MihomoClient {
             .unwrap_or_else(|_| reqwest::Client::new());
 
         Self {
+            addr: addr.to_string(),
             base_url: format!("http://{addr}"),
             ws_base_url: format!("ws://{addr}"),
             secret: secret.to_string(),
             http,
         }
+    }
+
+    pub fn matches(&self, controller_addr: &str, secret: &str) -> bool {
+        self.addr == normalize_controller_addr(controller_addr) && self.secret == secret
     }
 
     fn url(&self, path: &str) -> String {
@@ -701,4 +735,35 @@ pub struct DnsAnswer {
     pub ttl: u32,
     #[serde(default)]
     pub data: String,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn build_ws_url_and_client_matching_normalize_controller_addr() {
+        assert_eq!(
+            build_ws_url("http://127.0.0.1:9090/", "", "/traffic", None),
+            "ws://127.0.0.1:9090/traffic"
+        );
+        assert_eq!(
+            build_ws_url(
+                "127.0.0.1:9090",
+                "a b",
+                "/logs",
+                Some("level=info"),
+            ),
+            "ws://127.0.0.1:9090/logs?level=info&token=a%20b"
+        );
+        assert_eq!(
+            build_ws_url("", "", "/memory", None),
+            "ws://127.0.0.1:9090/memory"
+        );
+
+        let client = MihomoClient::new("http://127.0.0.1:9090/", "secret");
+        assert!(client.matches("127.0.0.1:9090", "secret"));
+        assert!(!client.matches("127.0.0.1:9091", "secret"));
+        assert!(!client.matches("127.0.0.1:9090", "other"));
+    }
 }

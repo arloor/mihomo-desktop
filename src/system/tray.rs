@@ -94,7 +94,8 @@ mod win {
     use windows_sys::Win32::Graphics::Gdi::{CreateBitmap, DeleteObject, HBITMAP};
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows_sys::Win32::System::Threading::{
-        CreateMutexW, GetCurrentProcessId, GetCurrentThreadId,
+        CreateMutexW, GetCurrentProcess, GetCurrentProcessId, GetCurrentThreadId,
+        SetProcessWorkingSetSize,
     };
     use windows_sys::Win32::UI::Shell::{
         NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW,
@@ -265,6 +266,13 @@ mod win {
             if IsWindow(h) != 0 {
                 ShowWindow(h, SW_HIDE);
             }
+        }
+    }
+
+    /// Ask Windows to gently trim cold pages from our process working set when hiding to tray.
+    pub fn trim_working_set() {
+        unsafe {
+            SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX);
         }
     }
 
@@ -843,6 +851,7 @@ mod win {
         false
     }
     pub fn hide_main_window(_: isize) {}
+    pub fn trim_working_set() {}
     pub fn show_and_focus_main_window(_: isize) {}
 
     #[derive(Clone)]

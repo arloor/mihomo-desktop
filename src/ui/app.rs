@@ -86,6 +86,16 @@ pub enum UiEvent {
 /// (e.g. system proxy / proxy mode) replace the previous toast cleanly.
 struct StatusNoticeId;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RefreshScope {
+    /// Background tray-only sync: service, system proxy, version, and active config.
+    TrayOnly,
+    /// Regular foreground 5s sync: skips heavy `/rules` and `/providers/*` when not on Providers page.
+    ForegroundPeriodic,
+    /// Full snapshot including `/rules` and `/providers/*`.
+    Full,
+}
+
 #[derive(Default)]
 pub struct LogViewCache {
     pub revision: u64,
@@ -94,12 +104,25 @@ pub struct LogViewCache {
     pub total_buffered: usize,
 }
 
+impl LogViewCache {
+    pub fn clear(&mut self) {
+        self.revision = 0;
+        self.filter_kw.clear();
+        self.filter_kw.shrink_to_fit();
+        self.items = Rc::new(Vec::new());
+        self.total_buffered = 0;
+    }
+}
+
 pub struct MihomoApp {
     pub page: AppPage,
     pub settings: AppSettings,
     pub profiles: ProfileStore,
     pub service_status: ServiceStatusInfo,
     pub system_proxy: SystemProxyStatus,
+
+    // Cached local controller HTTP client (reuses connection pool & TLS config)
+    cached_client: MihomoClient,
 
     // Mihomo live API snapshot
     pub api_online: bool,
@@ -132,7 +155,7 @@ pub struct MihomoApp {
     pub dns_result: Option<DnsQueryResponse>,
     pub preview_yaml: Option<(String, usize)>,
     pub preview_yaml_soft_wrap: bool,
-    pub preview_yaml_editor: Entity<EditorState>,
+    pub preview_yaml_editor: Option<Entity<EditorState>>,
     pub log_list_state: ListState,
     pub log_view_cache: RefCell<LogViewCache>,
 
@@ -173,13 +196,14 @@ pub struct MihomoApp {
     resident_flag: Arc<AtomicBool>,
     force_quit_flag: Arc<AtomicBool>,
     main_hwnd: Arc<AtomicIsize>,
+    window_hidden: bool,
 
     // Ctrl+C only reaches Root's selection copy while something in the window holds focus.
     focus_handle: FocusHandle,
 }
 
 impl MihomoApp {
-    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(window: &mut Window, start_hidden: bool, cx: &mut Context<Self>) -> Self {
         let mut settings = config::load_settings();
         let service_status = service::query_service(&settings.service_name).unwrap_or_default();
         if let Some(paths) = service_status.binary_path.as_deref()
@@ -261,7 +285,8 @@ impl MihomoApp {
             let force_quit_close = Arc::clone(&force_quit_flag);
             let hwnd_close = Arc::clone(&main_hwnd);
             let tray_close = tray.clone();
-            window.on_window_should_close(cx, move |_window, _cx| {
+            let weak_app = cx.entity().downgrade();
+            window.on_window_should_close(cx, move |window, cx| {
                 if resident_close.load(Ordering::SeqCst)
                     && !force_quit_close.load(Ordering::SeqCst)
                 {
@@ -274,6 +299,9 @@ impl MihomoApp {
                         }
                     }
                     tray::hide_main_window(h);
+                    let _ = weak_app.update(cx, |this, cx| {
+                        this.on_hidden_to_tray(window, cx);
+                    });
                     false
                 } else {
                     tray_close.shutdown();
@@ -285,6 +313,7 @@ impl MihomoApp {
         let telemetry = Arc::new(Mutex::new(LiveTelemetry::new(
             settings.controller_addr.clone(),
             settings.controller_secret.clone(),
+            start_hidden,
         )));
         spawn_telemetry_workers(Arc::clone(&telemetry));
 
@@ -339,19 +368,15 @@ impl MihomoApp {
                 .placeholder("http://www.gstatic.com/generate_204")
                 .default_value(settings.delay_test_url.clone())
         });
-        let preview_yaml_editor = cx.new(|cx| {
-            EditorState::new(window, cx)
-                .language("yaml")
-                .line_number(true)
-                .searchable(true)
-                .soft_wrap(false)
-                .active_line_only_when_focused(true)
-        });
         let log_list_state = ListState::new(0, ListAlignment::Top, px(240.));
 
         let focus_handle = cx.focus_handle();
-        window.focus(&focus_handle, cx);
+        if !start_hidden {
+            window.focus(&focus_handle, cx);
+        }
 
+        let cached_client =
+            MihomoClient::new(&settings.controller_addr, &settings.controller_secret);
         let initial_page = settings.default_page;
         let app = Self {
             page: initial_page,
@@ -359,6 +384,7 @@ impl MihomoApp {
             profiles,
             service_status,
             system_proxy,
+            cached_client,
             api_online: false,
             api_error: None,
             version: None,
@@ -385,7 +411,7 @@ impl MihomoApp {
             dns_result: None,
             preview_yaml: None,
             preview_yaml_soft_wrap: false,
-            preview_yaml_editor,
+            preview_yaml_editor: None,
             log_list_state,
             log_view_cache: RefCell::new(LogViewCache::default()),
             github_releases: Vec::new(),
@@ -414,10 +440,16 @@ impl MihomoApp {
             resident_flag,
             force_quit_flag,
             main_hwnd,
+            window_hidden: start_hidden,
             focus_handle,
         };
 
-        app.trigger_full_refresh();
+        if start_hidden {
+            app.trigger_refresh(RefreshScope::TrayOnly);
+            tray::trim_working_set();
+        } else {
+            app.trigger_full_refresh();
+        }
         app.start_ui_loops(window, cx);
         app
     }
@@ -436,11 +468,20 @@ impl MihomoApp {
                     let mut changed = false;
 
                     // Ensure main HWND is cached once the Win32 window exists
-                    if app.main_hwnd.load(Ordering::SeqCst) == 0 {
+                    let mut hwnd = app.main_hwnd.load(Ordering::SeqCst);
+                    if hwnd == 0 {
                         if let Some(found) = tray::find_current_process_main_hwnd() {
+                            hwnd = found;
                             app.main_hwnd.store(found, Ordering::SeqCst);
                             app.tray.update(|s| s.main_hwnd = found);
                         }
+                    }
+
+                    // Safety net: if the window became visible externally (e.g. fallback wake),
+                    // leave tray-suspended mode immediately.
+                    if app.window_hidden && hwnd != 0 && tray::main_window_is_shown(hwnd) {
+                        app.resume_from_tray_state();
+                        changed = true;
                     }
 
                     // Drain tray commands
@@ -471,19 +512,37 @@ impl MihomoApp {
                         changed = true;
                     }
 
+                    if app.window_hidden {
+                        // While hidden in the tray, only poll lightweight service/proxy/config status
+                        // every 15s (75 ticks) and never trigger hidden window repaints.
+                        if tick % 75 == 0 {
+                            app.trigger_refresh(RefreshScope::TrayOnly);
+                        }
+                        return;
+                    }
+
                     // Every 1s (5 ticks): redraw telemetry pages and refresh connections if active
                     if tick % 5 == 0 {
                         if matches!(app.page, AppPage::Dashboard | AppPage::Tools) {
                             changed = true;
                         }
-                        if app.page == AppPage::Connections && !app.connections_paused && app.api_online {
+                        if app.page == AppPage::Connections
+                            && !app.connections_paused
+                            && app.api_online
+                        {
                             app.trigger_connections_refresh();
                         }
                     }
 
-                    // Every 5s (25 ticks): refresh Windows service status + core snapshot + tray proxy status
+                    // Every 5s (25 ticks): refresh foreground snapshot; only include heavy rules/providers
+                    // when the Providers page is active.
                     if tick % 25 == 0 {
-                        app.trigger_full_refresh();
+                        let scope = if app.page == AppPage::Providers {
+                            RefreshScope::Full
+                        } else {
+                            RefreshScope::ForegroundPeriodic
+                        };
+                        app.trigger_refresh(scope);
                     }
 
                     if !app.pending_notices.is_empty() {
@@ -503,10 +562,45 @@ impl MihomoApp {
         .detach();
     }
 
+    fn on_hidden_to_tray(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.window_hidden = true;
+        self.telemetry.lock().unwrap().set_suspended(true);
+        self.close_yaml_preview(window, cx);
+
+        // Release transient / rebuildable page caches so background resident memory stays low.
+        self.log_view_cache.borrow_mut().clear();
+        self.log_list_state.reset(0);
+        self.connections = ConnectionsResponse::default();
+        self.conn_speeds.reset();
+        self.rules.clear();
+        self.rules.shrink_to_fit();
+        self.proxy_providers.clear();
+        self.proxy_providers.shrink_to_fit();
+        self.rule_providers.clear();
+        self.rule_providers.shrink_to_fit();
+        self.github_releases.clear();
+        self.github_releases.shrink_to_fit();
+        self.dns_result = None;
+
+        tray::trim_working_set();
+    }
+
+    fn resume_from_tray_state(&mut self) {
+        self.window_hidden = false;
+        self.telemetry.lock().unwrap().set_suspended(false);
+        self.trigger_full_refresh();
+    }
+
     pub fn navigate_to(&mut self, page: AppPage) {
+        if self.page == AppPage::Profiles && page != AppPage::Profiles {
+            self.preview_yaml = None;
+            self.preview_yaml_editor = None;
+        }
         self.page = page;
         if page == AppPage::Connections {
             self.trigger_connections_refresh();
+        } else if page == AppPage::Providers {
+            self.trigger_full_refresh();
         } else if page == AppPage::Cores {
             self.local_cores = core_manager::list_local_cores();
         }
@@ -518,8 +612,11 @@ impl MihomoApp {
                 let h = self.main_hwnd.load(Ordering::SeqCst);
                 if matches!(cmd, TrayCommand::ToggleWindow) && tray::main_window_is_shown(h) {
                     tray::hide_main_window(h);
+                    self.on_hidden_to_tray(window, cx);
                     return;
                 }
+                self.window_hidden = false;
+                self.telemetry.lock().unwrap().set_suspended(false);
                 self.navigate_to(self.settings.default_page);
                 tray::show_and_focus_main_window(h);
                 window.activate_window();
@@ -627,36 +724,38 @@ impl MihomoApp {
                     }
                     self.mihomo_config = Some(cfg);
                 }
-                if let Some(p) = proxies {
-                    for (name, item) in &p {
-                        if let Some(d) = item.latest_delay() {
-                            self.proxy_delays.entry(name.clone()).or_insert(d);
+                if !self.window_hidden {
+                    if let Some(p) = proxies {
+                        for (name, item) in &p {
+                            if let Some(d) = item.latest_delay() {
+                                self.proxy_delays.entry(name.clone()).or_insert(d);
+                            }
                         }
+                        self.proxies = p;
+                        let groups = self.sorted_proxy_groups();
+                        if self
+                            .selected_group
+                            .as_ref()
+                            .is_none_or(|g| !groups.contains(g))
+                        {
+                            self.selected_group = groups.first().cloned();
+                        }
+                        self.maybe_trigger_geo_resolve(false);
                     }
-                    self.proxies = p;
-                    let groups = self.sorted_proxy_groups();
-                    if self
-                        .selected_group
-                        .as_ref()
-                        .is_none_or(|g| !groups.contains(g))
-                    {
-                        self.selected_group = groups.first().cloned();
+                    if let Some(pp) = proxy_providers {
+                        self.proxy_providers = pp;
                     }
-                    self.maybe_trigger_geo_resolve(false);
-                }
-                if let Some(pp) = proxy_providers {
-                    self.proxy_providers = pp;
-                }
-                if let Some(rp) = rule_providers {
-                    self.rule_providers = rp;
-                }
-                if let Some(r) = rules {
-                    self.rules = r;
-                }
-                if !api_online {
-                    self.conn_speeds.reset();
-                } else if let Some((c, fetched_at)) = connections {
-                    self.apply_connections_snapshot(c, fetched_at);
+                    if let Some(rp) = rule_providers {
+                        self.rule_providers = rp;
+                    }
+                    if let Some(r) = rules {
+                        self.rules = r;
+                    }
+                    if !api_online {
+                        self.conn_speeds.reset();
+                    } else if let Some((c, fetched_at)) = connections {
+                        self.apply_connections_snapshot(c, fetched_at);
+                    }
                 }
                 self.sync_tray_state();
             }
@@ -780,10 +879,14 @@ impl MihomoApp {
                     Err(e) => self.set_notice(true, format!("{label} 失败: {e}")),
                 }
                 if refresh_after {
-                    if label.contains("GEO") {
-                        self.maybe_trigger_geo_resolve(true);
+                    if self.window_hidden {
+                        self.trigger_refresh(RefreshScope::TrayOnly);
+                    } else {
+                        if label.contains("GEO") {
+                            self.maybe_trigger_geo_resolve(true);
+                        }
+                        self.trigger_full_refresh();
                     }
-                    self.trigger_full_refresh();
                 }
             }
         }
@@ -824,7 +927,17 @@ impl MihomoApp {
     }
 
     pub fn client(&self) -> MihomoClient {
-        MihomoClient::new(&self.settings.controller_addr, &self.settings.controller_secret)
+        self.cached_client.clone()
+    }
+
+    fn sync_cached_client(&mut self) {
+        if !self
+            .cached_client
+            .matches(&self.settings.controller_addr, &self.settings.controller_secret)
+        {
+            self.cached_client =
+                MihomoClient::new(&self.settings.controller_addr, &self.settings.controller_secret);
+        }
     }
 
     /// Look up GeoIP info for a proxy node, transitively following `.now` for nested proxy groups.
@@ -922,6 +1035,10 @@ impl MihomoApp {
     // ==================== Background Command Dispatchers ====================
 
     pub fn trigger_full_refresh(&self) {
+        self.trigger_refresh(RefreshScope::Full);
+    }
+
+    pub fn trigger_refresh(&self, scope: RefreshScope) {
         let tx = self.tx.clone();
         let svc_name = self.settings.service_name.clone();
         let client = self.client();
@@ -943,28 +1060,50 @@ impl MihomoApp {
 
             let (config, proxies, proxy_providers, rule_providers, rules, connections) =
                 if api_online {
-                    let (cfg, prx, pp, rp, rls, conns) = tokio::join!(
-                        client.get_configs(),
-                        client.get_proxies(),
-                        client.get_proxy_providers(),
-                        client.get_rule_providers(),
-                        client.get_rules(),
-                        async {
-                            client
-                                .get_connections()
-                                .await
-                                .ok()
-                                .map(|c| (c, Instant::now()))
-                        },
-                    );
-                    (
-                        cfg.ok(),
-                        prx.ok().map(|x| x.proxies),
-                        pp.ok().map(|x| x.providers),
-                        rp.ok().map(|x| x.providers),
-                        rls.ok().map(|x| x.rules),
-                        conns,
-                    )
+                    match scope {
+                        RefreshScope::TrayOnly => {
+                            let cfg = client.get_configs().await.ok();
+                            (cfg, None, None, None, None, None)
+                        }
+                        RefreshScope::ForegroundPeriodic => {
+                            let (cfg, prx, conns) = tokio::join!(
+                                client.get_configs(),
+                                client.get_proxies(),
+                                async {
+                                    client
+                                        .get_connections()
+                                        .await
+                                        .ok()
+                                        .map(|c| (c, Instant::now()))
+                                },
+                            );
+                            (cfg.ok(), prx.ok().map(|x| x.proxies), None, None, None, conns)
+                        }
+                        RefreshScope::Full => {
+                            let (cfg, prx, pp, rp, rls, conns) = tokio::join!(
+                                client.get_configs(),
+                                client.get_proxies(),
+                                client.get_proxy_providers(),
+                                client.get_rule_providers(),
+                                client.get_rules(),
+                                async {
+                                    client
+                                        .get_connections()
+                                        .await
+                                        .ok()
+                                        .map(|c| (c, Instant::now()))
+                                },
+                            );
+                            (
+                                cfg.ok(),
+                                prx.ok().map(|x| x.proxies),
+                                pp.ok().map(|x| x.providers),
+                                rp.ok().map(|x| x.providers),
+                                rls.ok().map(|x| x.rules),
+                                conns,
+                            )
+                        }
+                    }
                 } else {
                     (None, None, None, None, None, None)
                 };
@@ -1547,19 +1686,33 @@ impl MihomoApp {
         cx: &mut Context<Self>,
     ) {
         let line_count = yaml.lines().count();
-        self.preview_yaml_editor.update(cx, |state, cx| {
+        let soft_wrap = self.preview_yaml_soft_wrap;
+        let editor = self.preview_yaml_editor.get_or_insert_with(|| {
+            cx.new(|cx| {
+                EditorState::new(window, cx)
+                    .language("yaml")
+                    .line_number(true)
+                    .searchable(true)
+                    .soft_wrap(soft_wrap)
+                    .active_line_only_when_focused(true)
+            })
+        });
+        editor.update(cx, |state, cx| {
+            state.set_soft_wrap(soft_wrap, window, cx);
             state.set_value(yaml, window, cx);
         });
-        let focus = self.preview_yaml_editor.read(cx).focus_handle(cx);
+        let focus = editor.read(cx).focus_handle(cx);
         window.focus(&focus, cx);
         self.preview_yaml = Some((title, line_count));
     }
 
     pub fn close_yaml_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.preview_yaml = None;
-        self.preview_yaml_editor.update(cx, |state, cx| {
-            state.set_value("", window, cx);
-        });
+        if let Some(editor) = self.preview_yaml_editor.take() {
+            editor.update(cx, |state, cx| {
+                state.set_value("", window, cx);
+            });
+        }
         window.focus(&self.focus_handle, cx);
     }
 
@@ -1883,6 +2036,8 @@ impl MihomoApp {
             self.set_notice(true, format!("保存设置失败: {e}"));
             return;
         }
+
+        self.sync_cached_client();
 
         // Reconfigure background WebSocket workers
         {

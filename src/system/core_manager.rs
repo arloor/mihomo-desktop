@@ -3,9 +3,10 @@ use anyhow::{Context, Result};
 use flate2::read::GzDecoder;
 use serde::{Deserialize, Serialize};
 use std::fs;
-use std::io::{Cursor, Read};
+use std::io::{Seek, SeekFrom};
 use std::path::PathBuf;
 use std::time::Duration;
+use tokio::io::AsyncWriteExt;
 
 const GITHUB_RELEASES_API: &str =
     "https://api.github.com/repos/MetaCubeX/mihomo/releases?per_page=20";
@@ -164,7 +165,7 @@ pub async fn download_and_extract_asset(
     proxy_url: Option<&str>,
 ) -> Result<LocalCoreVersion> {
     let client = build_http_client(proxy_url, 180)?;
-    let resp = match client.get(&asset.browser_download_url).send().await {
+    let mut resp = match client.get(&asset.browser_download_url).send().await {
         Ok(r) => r,
         Err(first_err) if proxy_url.is_some() => {
             let direct = build_http_client(None, 180)?;
@@ -181,39 +182,65 @@ pub async fn download_and_extract_asset(
         anyhow::bail!("下载核心失败，HTTP 状态码: {}", resp.status());
     }
 
-    let bytes = resp.bytes().await.context("读取下载数据流失败")?;
-
     let folder_name = sanitize_tag(&format!("{tag}-{}", short_variant_name(&asset.name)));
     let target_dir = cores_dir().join(&folder_name);
     fs::create_dir_all(&target_dir)?;
     let target_exe = target_dir.join("mihomo.exe");
 
-    let lower = asset.name.to_ascii_lowercase();
-    if lower.ends_with(".zip") {
-        let mut archive = zip::ZipArchive::new(Cursor::new(bytes.as_ref()))
-            .context("解压 .zip 压缩包失败")?;
-        let mut extracted = false;
-        for i in 0..archive.len() {
-            let mut file = archive.by_index(i)?;
-            let name = file.name().to_ascii_lowercase();
-            if name.ends_with(".exe") {
-                let mut out = fs::File::create(&target_exe)?;
-                std::io::copy(&mut file, &mut out)?;
-                extracted = true;
-                break;
-            }
-        }
-        if !extracted {
-            anyhow::bail!("压缩包中未找到 .exe 可执行文件");
-        }
-    } else if lower.ends_with(".gz") {
-        let mut decoder = GzDecoder::new(Cursor::new(bytes.as_ref()));
-        let mut buf = Vec::new();
-        decoder.read_to_end(&mut buf)?;
-        fs::write(&target_exe, &buf)?;
-    } else {
-        fs::write(&target_exe, bytes.as_ref())?;
+    // Stream the archive to a temporary file so large zip/gz payloads never spike RAM.
+    let temp = tempfile::Builder::new()
+        .prefix("mihomo-core-")
+        .tempfile_in(&target_dir)
+        .context("创建临时下载文件失败")?;
+    let (std_file, temp_path) = temp.into_parts();
+    let mut async_file = tokio::fs::File::from_std(std_file);
+    while let Some(chunk) = resp.chunk().await.context("读取下载数据流失败")? {
+        async_file
+            .write_all(&chunk)
+            .await
+            .context("写入临时下载文件失败")?;
     }
+    async_file.flush().await.context("刷新临时下载文件失败")?;
+    let mut downloaded_file = async_file.into_std().await;
+
+    let lower = asset.name.to_ascii_lowercase();
+    let target_exe_for_extract = target_exe.clone();
+    tokio::task::spawn_blocking(move || -> Result<()> {
+        // Ensure `downloaded_file` is closed before `temp_path` unlinks the file on Windows.
+        let extract_result: Result<()> = (|| {
+            downloaded_file.seek(SeekFrom::Start(0))?;
+            if lower.ends_with(".zip") {
+                let mut archive = zip::ZipArchive::new(downloaded_file)
+                    .context("解压 .zip 压缩包失败")?;
+                let mut extracted = false;
+                for i in 0..archive.len() {
+                    let mut file = archive.by_index(i)?;
+                    let name = file.name().to_ascii_lowercase();
+                    if name.ends_with(".exe") {
+                        let mut out = fs::File::create(&target_exe_for_extract)?;
+                        std::io::copy(&mut file, &mut out)?;
+                        extracted = true;
+                        break;
+                    }
+                }
+                if !extracted {
+                    anyhow::bail!("压缩包中未找到 .exe 可执行文件");
+                }
+            } else if lower.ends_with(".gz") {
+                let mut decoder = GzDecoder::new(downloaded_file);
+                let mut out = fs::File::create(&target_exe_for_extract)?;
+                std::io::copy(&mut decoder, &mut out)?;
+            } else {
+                let mut out = fs::File::create(&target_exe_for_extract)?;
+                std::io::copy(&mut downloaded_file, &mut out)?;
+            }
+            Ok(())
+        })();
+        drop(temp_path);
+        extract_result
+    })
+    .await
+    .context("解压核心任务异常终止")??;
 
     let size_bytes = fs::metadata(&target_exe).map(|m| m.len()).unwrap_or(0);
     Ok(LocalCoreVersion {

@@ -3,11 +3,12 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 use gpui_kit::component::Theme;
-use gpui_kit::{App, FontFallbacks, SharedString, TextRenderingMode};
+#[cfg(target_os = "windows")]
+use gpui_kit::TextRenderingMode;
+use gpui_kit::{App, FontFallbacks, SharedString};
 
-const UI_LATIN_CANDIDATES: &[&str] = if cfg!(target_os = "windows") {
-    &["Inter", "Segoe UI Variable Text", "Segoe UI"]
-} else if cfg!(target_os = "macos") {
+const WIN_UI_LATIN_CANDIDATES: &[&str] = &["Inter", "Segoe UI Variable Text", "Segoe UI"];
+const OTHER_UI_LATIN_CANDIDATES: &[&str] = if cfg!(target_os = "macos") {
     &["Inter"]
 } else {
     &["Inter", "Noto Sans"]
@@ -20,20 +21,19 @@ const HARMONY_CJK_CANDIDATES: &[&str] = &[
     "PingFang SC",
 ];
 
-const SYSTEM_CJK_FALLBACKS: &[&str] = if cfg!(target_os = "windows") {
-    &[
-        "HarmonyOS Sans SC",
-        "HarmonyOS SansSC",
-        "鸿蒙黑体",
-        "PingFang SC",
-        "MiSans",
-        "Noto Sans SC",
-        "Source Han Sans SC",
-        "Microsoft YaHei UI",
-        "微软雅黑 UI",
-        "Microsoft YaHei",
-    ]
-} else if cfg!(target_os = "macos") {
+const WIN_SYSTEM_CJK_FALLBACKS: &[&str] = &[
+    "HarmonyOS Sans SC",
+    "HarmonyOS SansSC",
+    "鸿蒙黑体",
+    "PingFang SC",
+    "MiSans",
+    "Noto Sans SC",
+    "Source Han Sans SC",
+    "Microsoft YaHei UI",
+    "微软雅黑 UI",
+    "Microsoft YaHei",
+];
+const OTHER_SYSTEM_CJK_FALLBACKS: &[&str] = if cfg!(target_os = "macos") {
     &["PingFang SC"]
 } else {
     &[
@@ -45,18 +45,41 @@ const SYSTEM_CJK_FALLBACKS: &[&str] = if cfg!(target_os = "windows") {
     ]
 };
 
-const MONO_FONT_CANDIDATES: &[&str] = if cfg!(target_os = "windows") {
-    &[
-        "JetBrains Mono",
-        "Cascadia Mono",
-        "Cascadia Code",
-        "Consolas",
-    ]
-} else if cfg!(target_os = "macos") {
+const WIN_MONO_FONT_CANDIDATES: &[&str] = &[
+    "JetBrains Mono",
+    "Cascadia Mono",
+    "Cascadia Code",
+    "Consolas",
+];
+const OTHER_MONO_FONT_CANDIDATES: &[&str] = if cfg!(target_os = "macos") {
     &["JetBrains Mono", "SF Mono", "Menlo", "Monaco"]
 } else {
     &["JetBrains Mono", "Noto Sans Mono", "DejaVu Sans Mono"]
 };
+
+fn ui_latin_candidates(is_windows: bool) -> &'static [&'static str] {
+    if is_windows {
+        WIN_UI_LATIN_CANDIDATES
+    } else {
+        OTHER_UI_LATIN_CANDIDATES
+    }
+}
+
+fn system_cjk_fallbacks(is_windows: bool) -> &'static [&'static str] {
+    if is_windows {
+        WIN_SYSTEM_CJK_FALLBACKS
+    } else {
+        OTHER_SYSTEM_CJK_FALLBACKS
+    }
+}
+
+fn mono_font_candidates(is_windows: bool) -> &'static [&'static str] {
+    if is_windows {
+        WIN_MONO_FONT_CANDIDATES
+    } else {
+        OTHER_MONO_FONT_CANDIDATES
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct ResolvedFonts {
@@ -71,12 +94,19 @@ pub fn ui_font_fallbacks() -> Option<FontFallbacks> {
     UI_FONT_FALLBACKS.get().cloned().flatten()
 }
 
-/// Load bundled TTF/OTF fonts from the sibling `fonts/` directory (if present),
-/// apply the Tuka-aligned typography (`Inter` + `HarmonyOS Sans SC` + `JetBrains Mono`)
-/// to both light and dark GPUI themes, and enable grayscale text smoothing on Windows.
+/// Load bundled TTF/OTF fonts from the sibling `fonts/` directory (if present and not already
+/// installed in the OS), apply the Tuka-aligned typography (`Inter` + `HarmonyOS Sans SC` +
+/// `JetBrains Mono`) to both light and dark GPUI themes, and enable grayscale text smoothing
+/// on Windows.
+///
+/// On macOS we keep native Apple typography and never load Windows bundled fonts into heap.
 pub fn init(cx: &mut App) {
     let system_fonts = cx.text_system().all_font_names();
-    let loaded = load_bundled_fonts(cx);
+    let loaded = if cfg!(target_os = "macos") {
+        0
+    } else {
+        load_bundled_fonts(cx, &system_fonts)
+    };
     let all_fonts = if loaded > 0 {
         cx.text_system().all_font_names()
     } else {
@@ -118,8 +148,6 @@ fn candidate_font_dirs() -> Vec<PathBuf> {
     if let Ok(exe) = std::env::current_exe() {
         if let Some(exe_dir) = exe.parent() {
             dirs.push(exe_dir.join("fonts"));
-            #[cfg(target_os = "macos")]
-            dirs.push(exe_dir.join("../Resources/fonts"));
         }
     }
     if let Ok(cwd) = std::env::current_dir() {
@@ -127,6 +155,27 @@ fn candidate_font_dirs() -> Vec<PathBuf> {
         dirs.push(cwd.join("assets").join("fonts"));
     }
     dirs
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BundledFontFamily {
+    Harmony,
+    Inter,
+    JetBrainsMono,
+    Other,
+}
+
+fn classify_bundled_font(file_name: &str) -> BundledFontFamily {
+    let lower = file_name.to_ascii_lowercase();
+    if lower.starts_with("harmonyos") {
+        BundledFontFamily::Harmony
+    } else if lower.starts_with("inter") {
+        BundledFontFamily::Inter
+    } else if lower.starts_with("jetbrains") {
+        BundledFontFamily::JetBrainsMono
+    } else {
+        BundledFontFamily::Other
+    }
 }
 
 fn is_supported_font_file(path: &Path) -> bool {
@@ -149,7 +198,34 @@ fn is_supported_font_file(path: &Path) -> bool {
         || lower.starts_with("inter_18pt-light"))
 }
 
-fn load_bundled_fonts(cx: &App) -> usize {
+fn should_load_bundled_font_file(
+    file_name: &str,
+    system_fonts: &[String],
+    has_bundled_harmony: bool,
+    is_windows: bool,
+) -> bool {
+    let system_has_harmony = pick_font(HARMONY_CJK_CANDIDATES, system_fonts).is_some();
+    let system_has_inter = pick_font(&["Inter"], system_fonts).is_some();
+    let system_has_jbmono = pick_font(&["JetBrains Mono"], system_fonts).is_some();
+
+    match classify_bundled_font(file_name) {
+        BundledFontFamily::Harmony => !system_has_harmony,
+        BundledFontFamily::Inter => {
+            if system_has_inter {
+                return false;
+            }
+            // On clean Windows without system HarmonyOS Sans SC, `resolve_fonts` uses bundled
+            // HarmonyOS Sans SC directly as `ui_family` (since DirectWrite `FontFallbacks` only
+            // searches `system_font_collection`), so bundled Inter TTFs would sit unused in memory.
+            !(is_windows && !system_has_harmony && has_bundled_harmony)
+        }
+        BundledFontFamily::JetBrainsMono => !system_has_jbmono,
+        BundledFontFamily::Other => true,
+    }
+}
+
+fn load_bundled_fonts(cx: &App, system_fonts: &[String]) -> usize {
+    let is_windows = cfg!(target_os = "windows");
     for dir in candidate_font_dirs() {
         if !dir.is_dir() {
             continue;
@@ -165,6 +241,28 @@ fn load_bundled_fonts(cx: &App) -> usize {
         if paths.is_empty() {
             continue;
         }
+
+        let has_bundled_harmony = paths.iter().any(|p| {
+            p.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|name| classify_bundled_font(name) == BundledFontFamily::Harmony)
+        });
+        let total_candidates = paths.len();
+        paths.retain(|p| {
+            p.file_name().and_then(|n| n.to_str()).is_some_and(|name| {
+                should_load_bundled_font_file(name, system_fonts, has_bundled_harmony, is_windows)
+            })
+        });
+
+        if paths.is_empty() {
+            tracing::info!(
+                dir = %dir.display(),
+                skipped = total_candidates,
+                "Skipped bundled fonts because matching system fonts are already installed"
+            );
+            return 0;
+        }
+
         let mut blobs: Vec<Cow<'static, [u8]>> = Vec::with_capacity(paths.len());
         for path in paths {
             match std::fs::read(&path) {
@@ -181,7 +279,12 @@ fn load_bundled_fonts(cx: &App) -> usize {
                 tracing::warn!(dir = %dir.display(), error = %err, "Failed to register bundled fonts");
                 return 0;
             }
-            tracing::info!(dir = %dir.display(), count, "Loaded bundled fonts");
+            tracing::info!(
+                dir = %dir.display(),
+                count,
+                skipped = total_candidates.saturating_sub(count),
+                "Loaded required bundled fonts"
+            );
             return count;
         }
     }
@@ -213,7 +316,7 @@ fn resolve_fonts(
     all_fonts: &[String],
     is_windows: bool,
 ) -> ResolvedFonts {
-    let mono_family = pick_font(MONO_FONT_CANDIDATES, all_fonts);
+    let mono_family = pick_font(mono_font_candidates(is_windows), all_fonts);
 
     if is_windows {
         // On Windows, GPUI DirectWrite looks up `FontFallbacks` only inside `system_font_collection`,
@@ -225,8 +328,8 @@ fn resolve_fonts(
         //   degrading Chinese to Microsoft YaHei.
         let system_has_preferred_cjk = pick_font(HARMONY_CJK_CANDIDATES, system_fonts).is_some();
         if system_has_preferred_cjk {
-            let ui_family = pick_font(UI_LATIN_CANDIDATES, all_fonts);
-            let ui_fallbacks = pick_fallbacks(SYSTEM_CJK_FALLBACKS, system_fonts);
+            let ui_family = pick_font(ui_latin_candidates(true), all_fonts);
+            let ui_fallbacks = pick_fallbacks(system_cjk_fallbacks(true), system_fonts);
             return ResolvedFonts {
                 ui_family,
                 mono_family,
@@ -257,7 +360,7 @@ fn resolve_fonts(
             ],
             all_fonts,
         );
-        let ui_fallbacks = pick_fallbacks(SYSTEM_CJK_FALLBACKS, system_fonts);
+        let ui_fallbacks = pick_fallbacks(system_cjk_fallbacks(true), system_fonts);
         return ResolvedFonts {
             ui_family,
             mono_family,
@@ -265,8 +368,8 @@ fn resolve_fonts(
         };
     }
 
-    let ui_family = pick_font(UI_LATIN_CANDIDATES, all_fonts);
-    let ui_fallbacks = pick_fallbacks(SYSTEM_CJK_FALLBACKS, all_fonts);
+    let ui_family = pick_font(ui_latin_candidates(false), all_fonts);
+    let ui_fallbacks = pick_fallbacks(system_cjk_fallbacks(false), all_fonts);
     ResolvedFonts {
         ui_family,
         mono_family,
@@ -331,5 +434,70 @@ mod tests {
             r.ui_fallbacks,
             Some(FontFallbacks::from_fonts(s(&["Microsoft YaHei UI"])))
         );
+    }
+
+    #[test]
+    fn bundled_font_filter_skips_system_installed_families() {
+        let sys_all = s(&["Segoe UI", "Inter", "鸿蒙黑体", "JetBrains Mono"]);
+        assert!(!should_load_bundled_font_file(
+            "HarmonyOS_SansSC_Regular.ttf",
+            &sys_all,
+            true,
+            true
+        ));
+        assert!(!should_load_bundled_font_file(
+            "Inter-Regular.ttf",
+            &sys_all,
+            true,
+            true
+        ));
+        assert!(!should_load_bundled_font_file(
+            "JetBrainsMono-Regular.ttf",
+            &sys_all,
+            true,
+            true
+        ));
+
+        // Clean Windows with bundled HarmonyOS Sans SC skips Inter (since HarmonyOS is primary)
+        let sys_clean = s(&["Segoe UI", "Microsoft YaHei UI", "Consolas"]);
+        assert!(should_load_bundled_font_file(
+            "HarmonyOS_SansSC_Regular.ttf",
+            &sys_clean,
+            true,
+            true
+        ));
+        assert!(!should_load_bundled_font_file(
+            "Inter-Regular.ttf",
+            &sys_clean,
+            true,
+            true
+        ));
+        assert!(should_load_bundled_font_file(
+            "JetBrainsMono-Regular.ttf",
+            &sys_clean,
+            true,
+            true
+        ));
+
+        // Windows with system HarmonyOS only still loads bundled Inter + JetBrains Mono
+        let sys_harmony = s(&["Segoe UI", "HarmonyOS Sans SC", "Consolas"]);
+        assert!(!should_load_bundled_font_file(
+            "HarmonyOS_SansSC_Bold.ttf",
+            &sys_harmony,
+            true,
+            true
+        ));
+        assert!(should_load_bundled_font_file(
+            "Inter-Regular.ttf",
+            &sys_harmony,
+            true,
+            true
+        ));
+        assert!(should_load_bundled_font_file(
+            "JetBrainsMono-Regular.ttf",
+            &sys_harmony,
+            true,
+            true
+        ));
     }
 }

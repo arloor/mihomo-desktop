@@ -4,8 +4,8 @@ use futures_util::stream::{self, StreamExt};
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, OnceLock, RwLock};
-use std::time::{Duration, SystemTime};
+use std::sync::Arc;
+use std::time::Duration;
 use yaml_serde::Value;
 
 const MMDB_METADATA_MARKER: &[u8] = b"\xab\xcd\xefMaxMind.com";
@@ -459,40 +459,11 @@ pub fn find_geoip_database(work_dir: &Path, core_binary_path: &Path) -> Option<P
         .find(|p| p.metadata().map(|m| m.is_file() && m.len() > 1024).unwrap_or(false))
 }
 
-struct CachedMmdb {
-    path: PathBuf,
-    modified: Option<SystemTime>,
-    len: u64,
-    reader: Arc<MmdbReader>,
-}
-
-static MMDB_CACHE: OnceLock<RwLock<Option<CachedMmdb>>> = OnceLock::new();
-
-pub fn load_cached_mmdb(work_dir: &Path, core_binary_path: &Path) -> Option<Arc<MmdbReader>> {
+/// Load the GeoIP MMDB database on demand without pinning the multi-megabyte buffer globally.
+/// Callers should hold the returned reader only for the duration of a resolution pass.
+pub fn load_mmdb(work_dir: &Path, core_binary_path: &Path) -> Option<Arc<MmdbReader>> {
     let path = find_geoip_database(work_dir, core_binary_path)?;
-    let meta = std::fs::metadata(&path).ok()?;
-    let modified = meta.modified().ok();
-    let len = meta.len();
-
-    let lock = MMDB_CACHE.get_or_init(|| RwLock::new(None));
-    if let Ok(guard) = lock.read() {
-        if let Some(cached) = guard.as_ref() {
-            if cached.path == path && cached.modified == modified && cached.len == len {
-                return Some(Arc::clone(&cached.reader));
-            }
-        }
-    }
-
-    let reader = Arc::new(MmdbReader::from_file(&path).ok()?);
-    if let Ok(mut guard) = lock.write() {
-        *guard = Some(CachedMmdb {
-            path,
-            modified,
-            len,
-            reader: Arc::clone(&reader),
-        });
-    }
-    Some(reader)
+    MmdbReader::from_file(&path).ok().map(Arc::new)
 }
 
 /// Extract `proxy_name -> server_host` from the active Mihomo YAML config and any referenced
@@ -730,9 +701,9 @@ pub async fn resolve_all_proxy_geos(
     HashMap<String, NodeGeoInfo>,
     HashMap<String, (Option<String>, GeoRegion)>,
 ) {
-    let mmdb = load_cached_mmdb(&work_dir, &core_binary_path);
+    let work_dir_for_extract = work_dir.clone();
     let node_hosts = tokio::task::spawn_blocking(move || {
-        extract_proxy_hosts_from_config(&config_path, &work_dir)
+        extract_proxy_hosts_from_config(&config_path, &work_dir_for_extract)
     })
     .await
     .unwrap_or_default();
@@ -753,6 +724,13 @@ pub async fn resolve_all_proxy_geos(
     let mut host_cache = existing_host_cache;
 
     if !pending_hosts.is_empty() {
+        // Load the multi-MB MMDB only when there are uncached hosts, and drop it immediately
+        // after this resolution pass finishes.
+        let mmdb = tokio::task::spawn_blocking(move || load_mmdb(&work_dir, &core_binary_path))
+            .await
+            .ok()
+            .flatten();
+
         let resolved_list: Vec<(String, Option<String>, Option<GeoRegion>)> =
             stream::iter(pending_hosts)
                 .map(|host| {

@@ -95,7 +95,7 @@ fn main() {
             };
 
             gpui_kit::open_window(options, cx, |window, cx| {
-                cx.new(|cx| MihomoApp::new(window, cx))
+                cx.new(|cx| MihomoApp::new(window, start_hidden, cx))
             })
             .expect("failed to open Mihomo Desktop window");
         });
