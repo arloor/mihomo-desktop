@@ -4,7 +4,7 @@
 
 #define MyAppName "Mihomo Desktop"
 #ifndef MyAppVersion
-  #define MyAppVersion "0.1.11"
+  #define MyAppVersion "0.1.12"
 #endif
 #define MyAppPublisher "Mihomo Desktop"
 #define MyAppExeName "mihomo-desktop.exe"
